@@ -37,7 +37,7 @@ Clone the repository into your DMS plugins directory. The usual locations are
 your setup:
 
 ```sh
-git clone https://github.com/YOUR_USERNAME/hiveWitness.git \
+git clone https://github.com/ausbitbank/hiveWitness.git \
   ~/.config/dms/plugins/hiveWitness
 ```
 

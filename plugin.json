@@ -5,6 +5,7 @@
     "version": "2.5.0",
     "license": "MIT",
     "author": "ausbitbank",
+    "repo": "https://github.com/ausbitbank/hiveWitness",
     "category": "finance",
     "icon": "hexagon",
     "type": "composite",
