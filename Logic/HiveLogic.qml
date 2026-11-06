@@ -1,0 +1,791 @@
+import QtQuick
+import Quickshell
+import Quickshell.Io
+
+// HiveLogic.qml — the single data layer for the hiveWitness plugin.
+//
+// Widget.qml (bar pill + popout) and DesktopWidget.qml both instantiate this as
+// `hd`, and Logic/HivePanel.qml renders it. There is exactly one copy of every
+// calculation, so the two surfaces cannot drift apart.
+//
+// Two independent sources are polled:
+//   * Hive JSON-RPC  — witness record, balances, chain constants, HBD ticker
+//   * CoinGecko      — the USD price and a 7d series for the sparkline
+//   * FX providers   — the rate that turns USD into the display currency
+// They are kept separate on purpose: if CoinGecko is down or rate-limits us,
+// the witness figures still render and the price falls back to the node's.
+//
+// Chain timestamps come back as naive UTC strings ("2026-10-13T06:33:12") with
+// no zone suffix. new Date() would read those as *local* time, which is wrong by
+// the host's UTC offset, so every parse goes through _utcMs().
+//
+// Money is quoted in USD throughout and converted on the way out. The series, the
+// node fallback and the FX rate therefore cannot disagree about what a HIVE is
+// worth, and percentage moves need no conversion at all, being ratios.
+
+Item {
+    id: hd
+
+    // ── Config, bound by the host from plugin settings ──────────────────────
+    // Empty on purpose: a fresh install must never display someone else's
+    // account. The host prompts the user to set one.
+    property string account:       ""
+    readonly property string accountName: String(hd.account || "").trim().toLowerCase()
+    property string rpcUrl:        "https://api.hive.blog"
+    property int    refreshMinutes: 15
+    property int    rankWindow:     50
+    property string cgApiKey:       ""
+    property int    cgMinutes:      15
+    property string currency:       "usd"
+
+    // A descriptive agent is both honest and easier for API operators to
+    // identify. Avoid impersonating a browser.
+    readonly property string userAgent: "hiveWitness/2.5.0 (DankMaterialShell plugin)"
+
+    // ── Display currency ────────────────────────────────────────────────────
+    // Keyed by the lowercase code CoinGecko takes in vs_currency. Every entry is
+    // a code we actually request, not a format hint — there is no lookup table
+    // standing in for a rate we do not have.
+    readonly property var currencies: ({
+        "usd": { label: "USD · US dollar",          symbol: "$"   },
+        "aud": { label: "AUD · Australian dollar",  symbol: "A$"  },
+        "nzd": { label: "NZD · New Zealand dollar", symbol: "NZ$" },
+        "cad": { label: "CAD · Canadian dollar",    symbol: "C$"  },
+        "gbp": { label: "GBP · Pound sterling",     symbol: "£"   },
+        "eur": { label: "EUR · Euro",               symbol: "€"   }
+    })
+
+    // A hand-edited or stale setting must never reach a URL, so the code is
+    // validated against the table and anything unknown falls back to USD.
+    readonly property string curCode: {
+        var c = String(hd.currency || "").trim().toLowerCase()
+        return hd.currencies[c] ? c : "usd"
+    }
+    readonly property string curSymbol: hd.currencies[hd.curCode].symbol
+
+    // USD needs no rate at all, which is also why it never blanks on a fetch.
+    readonly property bool needsRate: hd.curCode !== "usd"
+
+    // ── FX: display currency per 1 USD ──────────────────────────────────────
+    property real usdRate: 0
+    readonly property real fxRate: hd.needsRate ? hd.usdRate : 1
+
+    // ── Live state ─────────────────────────────────────────────────────────
+    property bool   loading:     false
+    property string errorText:   ""
+    property string updated:     ""
+    property var    witness:     ({})
+    property var    acc:         ({})
+    property var    gp:          ({})
+    property var    ticker:      ({})
+    property int    witnessCount: 0
+    property int    rank:        -1
+    property real   _now:        0
+
+    property int _lo:    -1
+    property int _hi:    -1
+    property int _steps: 0
+
+    property bool   cgLoading: false
+    property string marketError: ""
+    property var    cgRaw:     ({})
+    property real   cgUpdated: 0
+
+    property bool   fxLoading: false
+    property string fxError:   ""
+    property string fxAsked:   ""
+    // Whether this poll has already spent its one attempt on the fallback, so a
+    // second failure stops instead of ping-ponging between the two providers.
+    property bool   fxAltTried: false
+
+    // ── Parsing helpers ────────────────────────────────────────────────────
+    function _num(v) {
+        if (v === undefined || v === null) return 0
+        if (typeof v === "number") return isNaN(v) ? 0 : v
+        var n = parseFloat(String(v).trim().split(" ")[0])
+        return isNaN(n) ? 0 : n
+    }
+
+    // Naive UTC timestamp -> epoch ms. Tags a bare ISO string with Z so the
+    // engine cannot mistake it for local time.
+    function _utcMs(iso) {
+        if (!iso) return 0
+        var s = String(iso).trim()
+        if (!/(Z|[+-]\d{2}:?\d{2})$/.test(s)) s += "Z"
+        var t = Date.parse(s)
+        return isNaN(t) ? 0 : t
+    }
+
+    function fmt(n) {
+        if (!isFinite(n)) return "—"
+        return Number(n).toLocaleString(Qt.locale(), "f", 0)
+    }
+
+    function _r(x) {
+        return String(Math.round(x * 100) / 100)
+    }
+
+    function compact(n) {
+        var a = Math.abs(n)
+        if (a >= 1e9) return _r(n / 1e9) + "B"
+        if (a >= 1e6) return _r(n / 1e6) + "M"
+        if (a >= 1e3) return _r(n / 1e3) + "K"
+        return _r(n)
+    }
+
+    // Token counts read best grouped in full, compacted once they get long.
+    function hive(n) {
+        if (!isFinite(n) || n <= 0) return "0"
+        if (n < 1e6) return fmt(n)
+        return compact(n)
+    }
+
+    // Money is converted into the display currency on the way in, so only the
+    // symbol belongs here.
+    function money(n) {
+        if (!isFinite(n)) return "—"
+        if (Math.abs(n) >= 1000)
+            return hd.curSymbol + Math.round(n).toLocaleString(Qt.locale(), "f", 0)
+        return hd.curSymbol + n.toFixed(2)
+    }
+
+    function pct(n) {
+        if (!isFinite(n)) return "—"
+        return (n >= 0 ? "+" : "") + n.toFixed(2) + "%"
+    }
+
+    // Price needs more precision than a dollar figure.
+    function money4(n) {
+        if (!isFinite(n) || n <= 0) return "—"
+        return hd.curSymbol + n.toFixed(4)
+    }
+
+    // "1 USD = 1.4372 AUD" — the conversion the money figures above are actually
+    // using, so a non-dollar display never hides the fact that HBD was repriced.
+    readonly property string fxText: hd.fxRate > 0 && hd.needsRate
+        ? "1 USD = " + hd.fxRate.toFixed(4) + " " + hd.curCode.toUpperCase() : ""
+
+    // Missing FX is worth shouting about even when the price poll succeeded: the
+    // figures are not wrong so much as absent, and "—" alone would not say why.
+    readonly property string fxErrorText: {
+        if (!hd.needsRate) return ""
+        return hd.fxError !== "" ? hd.fxError
+            : (hd.fxRate <= 0 ? "no " + hd.curCode.toUpperCase() + " rate" : "")
+    }
+
+    // The footer shows one market line, so the FX complaint leads: it is the one
+    // that blanks the money rows.
+    readonly property string cgError: hd.fxErrorText !== "" ? hd.fxErrorText : hd.marketError
+
+    function _stamp(ms) {
+        var dt = new Date(ms)
+        var p = function (n) { return (n < 10 ? "0" : "") + n }
+        return p(dt.getHours()) + ":" + p(dt.getMinutes())
+    }
+
+    // "2hrs 30mins", "45mins", "19hrs 1min", "3ds 4hrs"
+    function countdown(ms) {
+        if (!isFinite(ms) || ms <= 0) return "now"
+        var s = Math.floor(ms / 1000)
+        var d = Math.floor(s / 86400)
+        var h = Math.floor((s % 86400) / 3600)
+        var m = Math.floor((s % 3600) / 60)
+        if (d > 0) return d + (d === 1 ? "d " : "ds ") + h + (h === 1 ? "hr" : "hrs")
+        if (h > 0) return h + (h === 1 ? "hr" : "hrs") + (m > 0 ? " " + m + (m === 1 ? "min" : "mins") : "")
+        return m + (m === 1 ? "min" : "mins")
+    }
+
+    // ── On-chain derived ───────────────────────────────────────────────────
+    readonly property bool hasAccount: acc !== null && acc !== undefined && acc !== ({}) && hd.acc.name !== undefined
+    readonly property bool isWitness: witness !== null && witness !== undefined && witness.owner !== undefined
+
+    // Hive Power: one VEST is total_vesting_fund_hive / total_vesting_shares HP.
+    readonly property real hpPerVest: {
+        var tvf = hd._num(gp.total_vesting_fund_hive)
+        var tvs = hd._num(gp.total_vesting_shares)
+        return (tvs > 0) ? tvf / tvs : 0
+    }
+
+    readonly property real witnessVotes: isWitness ? parseInt(witness.votes, 10) : 0
+    readonly property real votesHp: witnessVotes / 1e6 * hpPerVest
+
+    readonly property real stakedVest: hasAccount
+        ? hd._num(acc.vesting_shares) - hd._num(acc.delegated_vesting_shares) + hd._num(acc.received_vesting_shares)
+        : 0
+    readonly property real stakeHp: stakedVest * hpPerVest
+    readonly property real delegatedHp: hasAccount ? hd._num(acc.delegated_vesting_shares) * hpPerVest : 0
+    readonly property real shareOfSupply: {
+        var total = hd._num(gp.total_vesting_fund_hive)
+        return total > 0 ? votesHp / total * 100 : 0
+    }
+
+    readonly property int missedBlocks: isWitness ? (parseInt(witness.total_missed, 10) || 0) : 0
+
+    readonly property real hiveBalance: hasAccount ? hd._num(acc.balance) : 0
+    readonly property real hbdBalance:  hasAccount ? hd._num(acc.hbd_balance) : 0
+    readonly property real hiveSavings: hasAccount ? hd._num(acc.savings_balance) : 0
+    readonly property real hbdSavings:  hasAccount ? hd._num(acc.savings_hbd_balance) : 0
+
+    // ── Market data (CoinGecko in USD, falling back to the node's HBD ticker) ─
+    readonly property var cgPrices: (cgRaw && cgRaw.prices) ? cgRaw.prices : []
+    readonly property bool cgHave: hd.cgPrices.length >= 2
+    readonly property real cgPrice: hd.cgHave ? hd._num(hd.cgPrices[hd.cgPrices.length - 1][1]) : 0
+    readonly property real cgPrice7d: hd.cgHave ? hd._num(hd.cgPrices[0][1]) : 0
+
+    readonly property real nodePrice: hd._num(ticker.latest)
+    readonly property real nodeMove24h: hd._num(ticker.percent_change)
+
+    // Off-chain wins when present; the node keeps us honest if it is missing.
+    readonly property bool offChain: hd.cgPrice > 0
+
+    // Both sources are quoted in USD — the node's ticker is HBD, which is a
+    // dollar — so the display currency is applied once, here.
+    readonly property real priceUsd: hd.offChain ? hd.cgPrice : hd.nodePrice
+    readonly property real price: hd.priceUsd * hd.fxRate
+
+    readonly property string priceLabel: hd.offChain ? "coingecko" : "node ticker"
+
+    // Both are ratios of the same series, so the display currency cancels out and
+    // neither needs converting. change7d is the plain move across the window.
+    readonly property real change7d: hd.cgPrice7d > 0
+        ? (hd.cgPrice - hd.cgPrice7d) / hd.cgPrice7d * 100 : 0
+
+    // Real 24h move off the same series, so price and change never come from
+    // different providers. Falls back to the node's own percent_change.
+    readonly property real change24h: {
+        if (!hd.cgHave) return hd.nodeMove24h
+        var target = hd._now - 86400000
+        var pts = hd.cgPrices
+        var best = 0
+        for (var i = 0; i < pts.length; i++) {
+            if (hd._num(pts[i][0]) <= target) best = i
+        }
+        var then = hd._num(pts[best][1])
+        return then > 0 ? (hd.cgPrice - then) / then * 100 : hd.nodeMove24h
+    }
+
+    // 7d series, stride-sampled down to something a sparkline can draw cheaply.
+    readonly property var spark: hd._series(hd.cgPrices, 60)
+
+    function _series(points, target) {
+        var out = []
+        if (!points || points.length === 0) return out
+        var n = Math.min(target, points.length)
+        var step = points.length / n
+        for (var i = 0; i < n; i++) {
+            var k = Math.min(points.length - 1, Math.floor(i * step))
+            out.push(hd._num(points[k][1]))
+        }
+        return out
+    }
+
+    // ── Portfolio value ────────────────────────────────────────────────────
+    // Hive Power is backed by an equal amount of HIVE in the vesting pool, so
+    // stakeHp is already denominated in HIVE and prices like cash.
+    readonly property real hiveSide: hasAccount
+        ? hiveBalance + hiveSavings + hd._num(acc.reward_hive_balance)
+          + hd._num(acc.vesting_balance) + stakeHp
+        : 0
+    readonly property real hbdSide: hasAccount
+        ? hbdBalance + hbdSavings + hd._num(acc.reward_hbd_balance)
+        : 0
+
+    // HBD is pegged to the dollar, so it is only already-displayed in USD. In any
+    // other currency it has to be converted like everything else, or the holding
+    // would be quietly read as the wrong number by the whole exchange rate.
+    readonly property real totalValue: hiveSide * price + hbdSide * fxRate
+
+    // 24h value move, weighted by exposure: the HIVE side re-prices at the
+    // 24h move, the HBD side does not move at all. Both sides are in display
+    // currency, so the ratio holds in any of them.
+    readonly property real valueMove24h: {
+        if (hiveSide <= 0 || price <= 0) return 0
+        var then = price / (1 + change24h / 100)
+        var before = hiveSide * then + hbdSide * fxRate
+        return before > 0 ? (totalValue - before) / before * 100 : 0
+    }
+    readonly property bool valueValid: price > 0 && totalValue > 0
+
+    // Compact cash, for the bar pill: the pill is short on width, so a full
+    // money() string ("A$8,028.00") is too much to sit next to a rank. Uses the
+    // same K/M/B ladder as compact(), and keeps money()'s two decimals below 1000,
+    // where abbreviating would lose more than it saves.
+    readonly property string valueCompact: !hd.valueValid ? ""
+        : (hd.totalValue >= 1000 ? hd.curSymbol + hd.compact(hd.totalValue)
+                                 : hd.money(hd.totalValue))
+
+    // ── Powerdown ──────────────────────────────────────────────────────────
+    // to_withdraw / withdrawn are integer VESTS scaled by 1e6, while
+    // vesting_withdraw_rate arrives with decimals and a " VESTS" suffix.
+    readonly property real powerdownVest: hasAccount ? (parseInt(acc.to_withdraw, 10) - parseInt(acc.withdrawn, 10)) / 1e6 : 0
+    readonly property real powerdownRate: hasAccount ? hd._num(acc.vesting_withdraw_rate) : 0
+    readonly property real powerdownWeeks: powerdownRate > 0 ? powerdownVest / powerdownRate : 0
+    readonly property bool poweringDown: powerdownVest > 0 && powerdownRate > 0
+
+    // Hive drips once a week at exactly vesting_withdraw_rate, so the rate *is*
+    // what lands next cycle. The remaining powerdown (powerdownVest) is the
+    // same figure multiplied out over every cycle still to come, which is not
+    // what anyone wants to read next to a countdown to the next drip.
+    readonly property real nextCycleHp: powerdownRate * hpPerVest
+    readonly property real nextCycleFiat: nextCycleHp * price
+
+    // to_withdraw is the whole schedule, so dividing it by the rate gives the
+    // cycles originally queued up; the remainder is what is left to run.
+    readonly property int cyclesLeft: powerdownRate > 0 ? Math.ceil(powerdownWeeks) : 0
+    readonly property int cyclesTotal: hasAccount && powerdownRate > 0
+        ? Math.ceil(parseInt(acc.to_withdraw, 10) / 1e6 / powerdownRate) : 0
+
+    readonly property real powerdownFiat: nextCycleFiat
+    readonly property real nextWithdrawalMs: hasAccount ? hd._utcMs(acc.next_vesting_withdrawal) : 0
+    readonly property real msToNext: nextWithdrawalMs - _now
+
+    readonly property string chainTime: gp.time || ""
+    readonly property real chainTimeMs: hd._utcMs(gp.time)
+
+    readonly property string rankText: rank > 0 ? "#" + rank : (rank === -2 ? "> " + fmt(witnessCount) : "—")
+
+    // The amount landing in the next cycle, priced off-chain. The HIVE figure is
+    // chain truth and stands alone; the cash half is dropped rather than shown
+    // as zero while the rate is missing.
+    readonly property string powerdownAmount: {
+        if (!hd.poweringDown) return ""
+        var hive = hd.hive(hd.nextCycleHp) + " Hive"
+        return hd.nextCycleFiat > 0 ? hive + " (" + hd.money(hd.nextCycleFiat) + ")" : hive
+    }
+
+    // "powerdown in 18hrs 46mins · 7 of 13 cycles left"
+    readonly property string powerdownWhen: {
+        if (!hd.poweringDown) return "none"
+        if (hd.nextWithdrawalMs <= 0 || hd.msToNext <= 0)
+            return hd.powerdownWeeks.toFixed(1) + " wk left"
+        var cyc = hd.cyclesTotal > 0
+            ? " · " + hd.cyclesLeft + " of " + hd.cyclesTotal + " cycles left"
+            : ""
+        return "powerdown in " + hd.countdown(hd.msToNext) + cyc
+    }
+
+    // ── Fetch: Hive JSON-RPC ───────────────────────────────────────────────
+    function refresh() {
+        if (loading) return
+        var acct = hd.accountName
+        if (acct === "") { errorText = "No account set"; return }
+        // Hive names are 3-16 lowercase characters and start with a letter.
+        // Validate before the name reaches a JSON payload or a URL.
+        if (!/^[a-z][a-z0-9.-]{2,15}$/.test(acct)) {
+            errorText = "Invalid account name"
+            return
+        }
+        loading = true
+        errorText = ""
+        proc.url = rpcUrl
+        proc.payload = _batch()
+        proc.running = true
+    }
+
+    function _safe(name) {
+        return String(name || "").replace(/["\\]/g, "")
+    }
+
+    function _batch() {
+        var n = hd._safe(hd.accountName)
+        return '[{"jsonrpc":"2.0","method":"get_witness_by_account","params":["' + n + '"],"id":1},'
+             + '{"jsonrpc":"2.0","method":"get_accounts","params":[["' + n + '"]],"id":2},'
+             + '{"jsonrpc":"2.0","method":"get_dynamic_global_properties","params":[],"id":3},'
+             + '{"jsonrpc":"2.0","method":"get_witness_count","params":[],"id":4},'
+             + '{"jsonrpc":"2.0","method":"get_witnesses_by_vote","params":["",' + hd.rankWindow + '],"id":5},'
+             + '{"jsonrpc":"2.0","method":"get_ticker","params":[],"id":6}]'
+    }
+
+    function _parse(raw) {
+        if (!raw || raw.trim() === "") { errorText = "Empty response"; return }
+
+        var j
+        try { j = JSON.parse(raw) }
+        catch (e) { errorText = "Bad JSON from node"; return }
+        if (!Array.isArray(j)) j = [j]
+
+        var byId = {}
+        for (var i = 0; i < j.length; i++) {
+            if (j[i] && j[i].id !== undefined) byId[j[i].id] = j[i]
+        }
+
+        for (var k in byId) {
+            if (byId[k].error) {
+                errorText = "RPC " + k + ": " + String(byId[k].error.message || byId[k].error).slice(0, 60)
+                return
+            }
+        }
+
+        var wl = byId[5] && byId[5].result
+        hd.witness = (byId[1] && byId[1].result) ? byId[1].result : null
+        hd.acc = (byId[2] && byId[2].result && byId[2].result.length) ? byId[2].result[0] : ({})
+        hd.gp = (byId[3] && byId[3].result) ? byId[3].result : ({})
+        hd.witnessCount = (byId[4] && byId[4].result) ? byId[4].result : 0
+        hd.ticker = (byId[6] && byId[6].result) ? byId[6].result : ({})
+
+        if (!hd.hasAccount) { errorText = "No such account"; return }
+        if (hd._num(hd.gp.total_vesting_shares) <= 0) { errorText = "Node sent no globals"; return }
+
+        // Rank from the window we already fetched; widen by search if absent.
+        hd.rank = -1
+        if (Array.isArray(wl)) {
+            for (var x = 0; x < wl.length; x++) {
+                if (wl[x].owner === hd.accountName) { hd.rank = x + 1; break }
+            }
+        }
+        hd.updated = hd._stamp(Date.now())
+
+        if (hd.rank < 0 && hd.isWitness) hd._startSearch()
+    }
+
+    // Binary search the vote-ordered witness list when the account missed
+    // the first window. One witness per request, bounded to 20 steps.
+    function _startSearch() {
+        hd._lo = -1
+        hd._hi = hd.witnessCount
+        hd._steps = 0
+        hd._step()
+    }
+
+    function _step() {
+        if (!hd.isWitness || hd._steps >= 20) return
+        var mid = Math.floor((hd._lo + hd._hi) / 2)
+        if (mid < 0 || mid >= hd.witnessCount) return
+        hd._steps++
+        rankProc.url = hd.rpcUrl
+        rankProc.index = mid
+        rankProc.running = true
+    }
+
+    function _compare(code) {
+        var raw = rankProc.buffer
+        rankProc.buffer = ""
+        if (code !== 0 || hd._steps >= 20) return
+
+        var w = null
+        try {
+            var j = JSON.parse(raw)
+            var arr = Array.isArray(j) ? j[0].result : (j && j.result)
+            if (Array.isArray(arr) && arr.length) w = arr[0]
+        } catch (e) { return }
+
+        if (!w) { if (hd._hi - hd._lo <= 1) hd.rank = -2; return }
+
+        if (w.owner === hd.accountName) { hd.rank = rankProc.index + 1; return }
+        if (parseInt(w.votes, 10) > hd.witnessVotes) hd._lo = rankProc.index
+        else hd._hi = rankProc.index
+
+        if (hd._hi - hd._lo <= 1) { hd.rank = -2; return }
+        hd._step()
+    }
+
+    // ── Fetch: CoinGecko ───────────────────────────────────────────────────
+    function cgRefresh() {
+        if (cgLoading) return
+        cgLoading = true
+        cgProc.key = hd._apiKey()
+        cgProc.running = true
+    }
+
+    // Keys are pasted by hand, so keep them to the characters a key can hold
+    // and keep them out of the URL.
+    function _apiKey() {
+        return String(hd.cgApiKey || "").trim().replace(/[^A-Za-z0-9_-]/g, "").slice(0, 64)
+    }
+
+    function _cgParse(code) {
+        hd.cgLoading = false
+        var raw = cgProc.buffer
+        cgProc.buffer = ""
+
+        if (code !== 0) { hd.marketError = "curl " + code; return }
+
+        var j
+        try { j = JSON.parse(raw) }
+        catch (e) { hd.marketError = "bad json"; return }
+
+        // Rate limits and bad keys come back as 200 with a status object.
+        if (!j || !j.prices || !j.prices.length) {
+            hd.marketError = (j && j.status && j.status.error_message)
+                ? String(j.status.error_message).slice(0, 48) : "no prices"
+            return
+        }
+
+        hd.marketError = ""
+        hd.cgRaw = j
+        hd.cgUpdated = Date.now()
+    }
+
+    // ── Fetch: FX rate ──────────────────────────────────────────────────────
+    // A dedicated FX rate, not a cross rate through HIVE. Hive is not quoted in
+    // most of these currencies, so deriving AUD by dividing HIVE/AUD by HIVE/USD
+    // leans on CoinGecko quoting a pair that need not exist — and when it does
+    // not, the whole card loses its money rows. FX is a different question from
+    // the price and is answered by a source that actually deals in it.
+    function fxRefresh() {
+        // curCode is read directly rather than through needsRate: in a change
+        // handler the derived binding can still hold the previous value, which
+        // silently skipped the fetch entirely.
+        if (hd.curCode === "usd") return
+        if (fxLoading) return
+        hd.fxAsked = hd.curCode
+        fxLoading = true
+        hd.fxAltTried = false
+        // Pinned to a plain property, not read from curCode by the command
+        // binding: that binding is evaluated a turn *after* the value changes, so
+        // the launch carried the previous symbol and asked for base=USD against
+        // symbols=USD, which the provider rejects as a bad currency pair.
+        fxProc.symbol = hd.curCode.toUpperCase()
+        fxProc.running = true
+    }
+
+    // Both providers answer with a top-level "rates" object keyed by currency
+    // code, both quoted per 1 USD, so one parser reads either.
+    function _fxRate(raw, code) {
+        if (code !== 0) return null
+        var j
+        try { j = JSON.parse(raw) } catch (e) { return null }
+        if (!j || !j.rates) return null
+        var v = hd._num(j.rates[String(hd.fxAsked).toUpperCase()])
+        return v > 0 ? v : null
+    }
+
+    function _fxParse(code) {
+        var asked = hd.fxAsked
+        hd.fxLoading = false
+        var raw = fxProc.buffer
+        fxProc.buffer = ""
+
+        // The setting moved while this was in flight, so the answer prices the
+        // wrong currency. Throw it away and ask again.
+        if (asked !== hd.curCode) { hd.fxRefresh(); return }
+
+        var rate = hd._fxRate(raw, code)
+
+        // Primary gave us nothing usable, for any reason: it failed, or it
+        // answered with something that is not a rate in this currency. Hand over
+        // to the fallback rather than giving up, so one provider having a bad day
+        // does not blank the card.
+        if (rate === null && !hd.fxAltTried) {
+            hd.fxAltTried = true
+            hd.fxLoading = true
+            fxAltProc.running = true
+            return
+        }
+
+        if (rate === null) { hd.fxError = "no rate"; return }
+
+        hd.fxError = ""
+        hd.usdRate = rate
+    }
+
+    function _fxAltParse(code) {
+        var asked = hd.fxAsked
+        hd.fxLoading = false
+        var raw = fxAltProc.buffer
+        fxAltProc.buffer = ""
+
+        if (asked !== hd.curCode) { hd.fxRefresh(); return }
+
+        var rate = hd._fxRate(raw, code)
+        if (rate === null) { hd.fxError = "no rate"; return }
+
+        hd.fxError = ""
+        hd.usdRate = rate
+    }
+
+    Process {
+        id: proc
+
+        property string url: ""
+        property string payload: ""
+        property string buffer: ""
+
+        stdout: StdioCollector {
+            onStreamFinished: proc.buffer = text
+        }
+
+        stderr: SplitParser {
+            onRead: line => {
+                if (line && line.trim() !== "") hd.errorText = line.trim()
+            }
+        }
+
+        onExited: code => {
+            hd.loading = false
+            if (code === 0) hd._parse(proc.buffer)
+            else if (hd.errorText === "") hd.errorText = "curl exited " + code
+            proc.buffer = ""
+        }
+
+        command: ["curl", "-s", "--max-time", "25", "-X", "POST",
+                  "-H", "Content-Type: application/json",
+                  "-H", "User-Agent: " + hd.userAgent,
+                  proc.url, "--data-binary", proc.payload]
+    }
+
+    Process {
+        id: rankProc
+
+        property string url: ""
+        property int index: 0
+        property string buffer: ""
+
+        stdout: StdioCollector {
+            onStreamFinished: rankProc.buffer = text
+        }
+
+        stderr: SplitParser {
+            onRead: line => {}
+        }
+
+        onExited: code => hd._compare(code)
+
+        command: ["curl", "-s", "--max-time", "15", "-X", "POST",
+                  "-H", "Content-Type: application/json",
+                  "-H", "User-Agent: " + hd.userAgent,
+                  rankProc.url, "--data-binary",
+                  '[{"jsonrpc":"2.0","method":"get_witnesses_by_vote","params":["' + rankProc.index + '",1],"id":9}]']
+    }
+
+    Process {
+        id: cgProc
+
+        property string buffer: ""
+        // Set by cgRefresh() immediately before launch.
+        property string key: ""
+
+        stdout: StdioCollector {
+            onStreamFinished: cgProc.buffer = text
+        }
+
+        stderr: SplitParser {
+            onRead: line => {}
+        }
+
+        onExited: code => hd._cgParse(code)
+
+        // The key is read from the key property that cgRefresh() pins at launch, not
+        // from cgApiKey directly: this binding is evaluated a turn after a
+        // settings change, which would send the request with the previous key.
+        command: {
+            var args = ["curl", "-s", "--max-time", "20",
+                        "-H", "Accept: application/json",
+                        "-H", "User-Agent: " + hd.userAgent]
+            if (cgProc.key !== "") args.push("-H", "x-cg-demo-api-key: " + cgProc.key)
+            args.push("https://api.coingecko.com/api/v3/coins/hive/market_chart?vs_currency=usd&days=7")
+            return args
+        }
+    }
+
+    Process {
+        id: fxProc
+
+        property string buffer: ""
+        // Set by fxRefresh immediately before launch. See the note there.
+        property string symbol: ""
+
+        stdout: StdioCollector {
+            onStreamFinished: fxProc.buffer = text
+        }
+
+        stderr: SplitParser {
+            onRead: line => {}
+        }
+
+        onExited: code => hd._fxParse(code)
+
+        // ECB reference rates via frankfurter.dev: free, no key, and it quotes
+        // fiat pairs directly rather than crossing through a crypto asset.
+        command: ["curl", "-s", "--max-time", "20",
+                  "-H", "Accept: application/json",
+                  "-H", "User-Agent: " + hd.userAgent,
+                  "https://api.frankfurter.dev/v1/latest?base=USD&symbols=" + fxProc.symbol]
+    }
+
+    // Second FX source, tried only when the first one fails.
+    Process {
+        id: fxAltProc
+
+        property string buffer: ""
+
+        stdout: StdioCollector {
+            onStreamFinished: fxAltProc.buffer = text
+        }
+
+        stderr: SplitParser {
+            onRead: line => {}
+        }
+
+        onExited: code => hd._fxAltParse(code)
+
+        command: ["curl", "-s", "--max-time", "20",
+                  "-H", "Accept: application/json",
+                  "-H", "User-Agent: " + hd.userAgent,
+                  "https://open.er-api.com/v6/latest/USD"]
+    }
+
+    Timer {
+        interval: Math.max(300000, hd.refreshMinutes * 60000)
+        repeat: true
+        running: true
+        onTriggered: hd.refresh()
+    }
+
+    // CoinGecko is rate limited on the keyless public endpoint, so it polls on
+    // its own slower clock rather than riding along with the node refresh. The
+    // rate rides the same clock on purpose: it is applied to the price, so the
+    // two should never be quoted from different moments.
+    Timer {
+        interval: Math.max(600000, hd.cgMinutes * 60000)
+        repeat: true
+        running: true
+        onTriggered: {
+            hd.cgRefresh()
+            hd.fxRefresh()
+        }
+    }
+
+    Timer {
+        id: debounce
+        interval: 800
+        repeat: false
+        onTriggered: hd.refresh()
+    }
+
+    // Keeps the powerdown countdown live between chain polls.
+    Timer {
+        interval: 30000
+        repeat: true
+        running: true
+        onTriggered: hd._now = Date.now()
+    }
+
+    onAccountChanged: debounce.restart()
+    onRpcUrlChanged: debounce.restart()
+
+    // The series stays in USD whatever the display currency is, so a currency
+    // change is an FX fetch and nothing else — no need to re-pull 169 points.
+    onCurCodeChanged: {
+        // A rate from the previous currency is worse than no rate at all, so it
+        // goes; a failed poll leaves the rate alone.
+        hd.usdRate = 0
+        hd.fxError = ""
+        // Deliberately not hd.needsRate: inside this handler that derived
+        // binding can still hold the *previous* currency's answer, which made
+        // the fetch silently skip itself on the desktop card.
+        hd.fxAltTried = false
+        if (hd.curCode !== "usd") hd.fxRefresh()
+        else {
+            fxProc.running = false
+            fxAltProc.running = false
+        }
+    }
+
+    Component.onCompleted: {
+        hd._now = Date.now()
+        hd.refresh()
+        hd.cgRefresh()
+        hd.fxRefresh()
+    }
+}

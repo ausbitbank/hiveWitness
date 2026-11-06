@@ -1,0 +1,13 @@
+{
+    "name": "hivewitness-dms",
+    "version": "2.5.0",
+    "private": true,
+    "description": "HIVE Witness plugin for DankMaterialShell",
+    "license": "MIT",
+    "scripts": {
+        "test": "node tests/logic.test.js"
+    },
+    "engines": {
+        "node": ">=18"
+    }
+}

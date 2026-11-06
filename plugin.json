@@ -1,0 +1,27 @@
+{
+    "id": "hiveWitness",
+    "name": "HIVE Witness",
+    "description": "HIVE witness rank, votes, HP stake, powerdown countdown and missed blocks on the DankBar and the desktop, priced off-chain with a 7-day sparkline",
+    "version": "2.5.0",
+    "license": "MIT",
+    "author": "ausbitbank",
+    "category": "finance",
+    "icon": "hexagon",
+    "type": "composite",
+    "components": {
+        "widget": "./Widget.qml",
+        "desktop": "./DesktopWidget.qml"
+    },
+    "settings": "./Settings.qml",
+    "capabilities": ["dankbar-widget", "desktop-widget"],
+    "permissions": [
+        "settings_read",
+        "settings_write",
+        "process",
+        "network"
+    ],
+    "requires_dms": ">=1.2.0",
+    "dependencies": ["curl"],
+    "distro": ["any"],
+    "compositors": ["any"]
+}
