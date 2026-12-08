@@ -33,12 +33,15 @@ The bar pill shows the figures at a glance; clicking it opens the full card.
 - **RPC failover** — an optional second Hive node is tried once if the primary
   fails; the footer says `fallback` when it served the data.
 - **Alerts** — opt-in missed-block and rank-change notifications through
-  `dms notify`, sent by the DankBar widget so a desktop copy cannot duplicate
-  them.
+  `dms notify`, emitted once by the plugin daemon regardless of how many
+  surfaces are open.
 - **Non-witness accounts** still show balances, stake and — in the value bar
   modes — portfolio value; witness-only rows read `—` instead of inventing
   numbers.
-- **Two surfaces, one data layer** — the popout and the desktop card render the
+- **One daemon, two surfaces** — a single daemon polls the chain and market
+  once, then publishes a snapshot that the bar and desktop both render. Enabling
+  both surfaces never doubles requests, and alerts have one owner.
+- **Two surfaces, one layout** — the popout and the desktop card render the
   same `Logic/HivePanel.qml`, so they cannot drift apart.
 
 ## Requirements
@@ -133,9 +136,9 @@ served the data. URLs are validated as `http(s)` before they reach `curl`.
 DMS plugin state, keyed by account, so alerts survive a shell restart; a fresh
 install records a baseline on its first poll instead of inventing a move. Rank
 alerts need both the old and new rank, so an unresolved search cannot invent a
-move. Alerts are emitted by the DankBar widget; the desktop card stays silent to
-avoid duplicates. They are delivered with `dms notify` and never leave the
-machine. Alerts are evaluated on the chain refresh interval, so a shorter
+move. Alerts are emitted once by the plugin daemon, regardless of how many bars
+or desktop cards are open. They are delivered with `dms notify` and never leave
+the machine. Alerts are evaluated on the chain refresh interval, so a shorter
 interval makes them timelier.
 
 ## How the numbers are calculated
@@ -214,6 +217,13 @@ npm test
 ```
 
 CI runs the same suite on every push and pull request.
+
+The daemon can be inspected from a terminal:
+
+```sh
+dms ipc call hiveWitness status
+dms ipc call hiveWitness refresh
+```
 
 ## License
 

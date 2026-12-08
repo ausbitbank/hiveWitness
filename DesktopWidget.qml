@@ -62,6 +62,7 @@ Item {
 
     HiveLogic {
         id: hd
+        poller: false
 
         account:       (snap.account || "").trim().toLowerCase()
         rpcUrl:        (snap.rpcUrl || "https://api.hive.blog").trim()
@@ -69,6 +70,10 @@ Item {
         cgApiKey:      snap.cgApiKey || ""
         currency:      snap.currency || "usd"
         explorerBase:  (snap.explorerBase || "https://banksia.io").trim()
+
+        // The daemon polls and owns alerts; this card reads the shared snapshot.
+        hostService: pluginService
+        hostPluginId: pluginId
 
         refreshMinutes: {
             var n = parseInt(snap.refreshMinutes)
@@ -112,7 +117,7 @@ Item {
             anchors.fill: parent
             acceptedButtons: Qt.LeftButton
             cursorShape: hd.busy ? Qt.BusyCursor : Qt.PointingHandCursor
-            onClicked: hd.refreshAll()
+            onClicked: hd.requestRefresh()
         }
 
         // Top-anchored and content-driven, the same sizing the popout relies
@@ -126,7 +131,7 @@ Item {
             anchors.margins: Theme.spacingM
             height: implicitHeight
             logic: hd
-            onRefreshRequested: logic.refreshAll()
+            onRefreshRequested: logic.requestRefresh()
         }
     }
 }

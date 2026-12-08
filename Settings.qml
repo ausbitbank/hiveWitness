@@ -139,12 +139,12 @@ PluginSettings {
     ToggleSetting {
         settingKey: "notifyRank"
         label: "Rank-change alerts"
-        description: "Notify when the witness rank changes between successful polls. Only the DankBar widget sends alerts, so a desktop-only setup stays silent."
+        description: "Notify when the witness rank changes between successful polls. The plugin daemon sends alerts once, no matter how many bars or desktop cards are open."
         defaultValue: false
     }
 
     StyledText {
-        text: "Alerts are sent through dms notify and are off by default. Rank changes are only reported when both the previous and current rank are known, so a failed or still-searching lookup cannot invent a move."
+        text: "Alerts are sent through dms notify and are off by default. The plugin daemon polls once and shares one snapshot with every bar and desktop card, so a second surface cannot duplicate a request or an alert. Rank changes are only reported when both the previous and current rank are known, so a failed or still-searching lookup cannot invent a move."
         font.pixelSize: Theme.fontSizeSmall
         color: Theme.surfaceVariantText
         width: parent.width

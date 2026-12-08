@@ -1,6 +1,6 @@
 {
     "name": "hivewitness-dms",
-    "version": "2.6.0",
+    "version": "2.7.0",
     "private": true,
     "description": "HIVE Witness plugin for DankMaterialShell",
     "license": "MIT",

@@ -4,6 +4,24 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.7.0] - 2026-12-08
+
+### Added
+
+- A single daemon surface that owns polling, notifications and the persisted
+  alert baselines.
+- Shared runtime state through plugin global vars, with a debounced snapshot and
+  a `refreshTick` request channel.
+- Daemon IPC: `dms ipc call hiveWitness status` and `... refresh`.
+
+### Changed
+
+- The bar and desktop are now consumers of the daemon's snapshot instead of
+  each running its own timers and `curl` processes.
+- Alert baselines and notification delivery moved to the daemon, so multiple
+  surfaces cannot duplicate an event.
+- `plugin.json` declares the daemon component and capability.
+
 ## [2.6.0] - 2026-12-08
 
 ### Added

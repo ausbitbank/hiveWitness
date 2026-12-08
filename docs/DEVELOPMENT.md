@@ -14,16 +14,44 @@ Logic/
   Sparkline.qml   7-day canvas
 assets/
   hive.svg        the Hive logo
-Widget.qml        bar pill + popout host
-DesktopWidget.qml desktop card host
+Daemon.qml        the single poller, alert owner and IPC surface
+Widget.qml        bar pill + popout consumer
+DesktopWidget.qml desktop card consumer
 Settings.qml      plugin settings UI
 tests/
   logic.test.js   offline tests for the pure helper functions
 ```
 
-Both hosts instantiate `HiveLogic` as `hd` and pass it to `HivePanel` as
-`logic`. Neither host re-implements a figure, so the popout and the desktop card
-cannot drift.
+`Daemon.qml` instantiates `HiveLogic` with `poller: true` and publishes a
+snapshot through a plugin global var. `Widget.qml` and `DesktopWidget.qml`
+instantiate `poller: false` consumers and pass them to `HivePanel` as `logic`,
+so neither surface fetches or re-implements a figure.
+
+## Shared polling
+
+DMS creates the daemon once per enabled plugin, independent of bars and desktop
+placements. It owns the timers, `curl` processes, notifications and persisted
+alert baselines. On every meaningful state change it debounces for 150 ms and
+writes one snapshot with `PluginService.setGlobalVar(pluginId, "snapshot", ...)`.
+
+Consumers read the same snapshot on completion and through
+`PluginService.globalVarChanged`. Applying a snapshot triggers their property
+change handlers, but `_queuePublish()` returns immediately when `poller` is
+false, so there is no echo. A consumer refresh increments a `refreshTick` global
+var; the daemon listens for it and calls `refreshAll()`.
+
+Global vars are in-process only and cleared on a shell restart, so the daemon
+republishes after every load. The daemon also exposes:
+
+```sh
+dms ipc call hiveWitness status
+dms ipc call hiveWitness refresh
+```
+
+`status` returns rank, role, missed total, last block, value, fallback/busy/error
+state and the last update. The consumer hosts use `hostService` / `hostPluginId`
+rather than `pluginService` / `pluginId`; otherwise the desktop host's own
+properties of those names would shadow the HiveLogic bindings.
 
 ## Panel sizing
 
@@ -108,17 +136,16 @@ alert is disabled, so enabling it later cannot fire for a past change. Alerts ar
 evaluated on the chain refresh interval, so a shorter `refreshMinutes` makes them
 timelier.
 
-Baselines are persisted through `pluginService.loadPluginState()` /
-`savePluginState()` under `lastMissed:<account>` and `lastRank:<account>`. Only
-the alerting (bar) instance reads or writes them, so the desktop copy cannot race
-the same keys. A fresh install has no state and records a baseline; a restart
-restores the previous session's values and can report a change that happened
-while the shell was off.
+Baselines are persisted through `hostService.loadPluginState()` /
+`savePluginState()` under `lastMissed:<account>` and `lastRank:<account>`. The
+daemon is the only writer, so no second surface can race the same keys. A fresh
+install has no state and records a baseline; a restart restores the previous
+session's values and can report a change that happened while the shell was off.
 
-Only the DankBar host sets `notificationsEnabled: true`; the desktop host leaves
-it false, which prevents two `HiveLogic` instances from sending the same event
-twice. Delivery is `Quickshell.execDetached(["dms", "notify", ...])`; dms must be
-on `PATH` and the plugin already declares the `process` permission.
+Only the daemon sets `notificationsEnabled: true`; every consumer leaves it
+false, which prevents duplicate events. Delivery is
+`Quickshell.execDetached(["dms", "notify", ...])`; dms must be on `PATH` and the
+plugin already declares the `process` permission.
 
 ## Icon dependency
 

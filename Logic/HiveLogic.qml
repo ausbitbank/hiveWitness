@@ -1,6 +1,7 @@
 import QtQuick
 import Quickshell
 import Quickshell.Io
+import qs.Services
 
 // HiveLogic.qml — the single data layer for the hiveWitness plugin.
 //
@@ -45,9 +46,14 @@ Item {
     // explorer that keeps the same /@name and /witness/name routes will do.
     property string explorerBase:  "https://banksia.io"
 
+    // The daemon is the single poller. Bar and desktop instances set this false
+    // and render the snapshot the daemon publishes through plugin global vars.
+    property bool   poller:         true
+    readonly property string shareNamespace: hd.hostPluginId !== "" ? hd.hostPluginId : "hiveWitness"
+
     // A descriptive agent is both honest and easier for API operators to
     // identify. Avoid impersonating a browser.
-    readonly property string userAgent: "hiveWitness/2.6.0 (DankMaterialShell plugin)"
+    readonly property string userAgent: "hiveWitness/2.7.0 (DankMaterialShell plugin)"
 
     // ── Display currency ────────────────────────────────────────────────────
     // Keyed by the lowercase code CoinGecko takes in vs_currency. Every entry is
@@ -102,8 +108,8 @@ Item {
     property bool notifyRank: false
     // Optional host services, used to persist the alert baselines across shell
     // restarts. The data layer still works without them (in-memory only).
-    property var pluginService: null
-    property string pluginId: ""
+    property var hostService: null
+    property string hostPluginId: ""
     property bool _alertStateLoaded: false
     // -1 means "no baseline yet": the first successful poll only records the
     // starting values and never notifies.
@@ -371,27 +377,98 @@ Item {
     // poll tries again.
     function _loadAlertState() {
         if (hd._alertStateLoaded) return
-        if (!hd.notificationsEnabled || !hd.pluginService || !hd.pluginId) return
-        if (!hd.pluginService.loadPluginState) return
+        if (!hd.notificationsEnabled || !hd.hostService || !hd.hostPluginId) return
+        if (!hd.hostService.loadPluginState) return
         hd._alertStateLoaded = true
 
-        var missed = parseInt(hd.pluginService.loadPluginState(
-            hd.pluginId, hd._stateKey("lastMissed"), -1), 10)
-        var rank = parseInt(hd.pluginService.loadPluginState(
-            hd.pluginId, hd._stateKey("lastRank"), -1), 10)
+        var missed = parseInt(hd.hostService.loadPluginState(
+            hd.hostPluginId, hd._stateKey("lastMissed"), -1), 10)
+        var rank = parseInt(hd.hostService.loadPluginState(
+            hd.hostPluginId, hd._stateKey("lastRank"), -1), 10)
         if (isFinite(missed) && missed >= 0) hd._prevMissed = missed
         if (isFinite(rank) && rank > 0) hd._prevRank = rank
     }
 
     function _saveAlertState() {
-        if (!hd.notificationsEnabled || !hd.pluginService || !hd.pluginId) return
-        if (!hd.pluginService.savePluginState) return
+        if (!hd.notificationsEnabled || !hd.hostService || !hd.hostPluginId) return
+        if (!hd.hostService.savePluginState) return
         if (hd._prevMissed >= 0)
-            hd.pluginService.savePluginState(hd.pluginId,
+            hd.hostService.savePluginState(hd.hostPluginId,
                 hd._stateKey("lastMissed"), hd._prevMissed)
         if (hd._prevRank > 0)
-            hd.pluginService.savePluginState(hd.pluginId,
+            hd.hostService.savePluginState(hd.hostPluginId,
                 hd._stateKey("lastRank"), hd._prevRank)
+    }
+
+    // ── Shared polling ──────────────────────────────────────────────────────
+    // The daemon owns the fetch and publishes one snapshot through a plugin
+    // global var. The bar and desktop apply it instead of polling themselves.
+    function _snapshot() {
+        return {
+            witness: hd.witness,
+            acc: hd.acc,
+            gp: hd.gp,
+            ticker: hd.ticker,
+            schedule: hd.schedule,
+            witnessCount: hd.witnessCount,
+            rank: hd.rank,
+            updated: hd.updated,
+            activeRpc: hd.activeRpc,
+            errorText: hd.errorText,
+            cgRaw: hd.cgRaw,
+            cgUpdated: hd.cgUpdated,
+            marketError: hd.marketError,
+            usdRate: hd.usdRate,
+            fxError: hd.fxError,
+            loading: hd.loading,
+            cgLoading: hd.cgLoading,
+            fxLoading: hd.fxLoading
+        }
+    }
+
+    function _publishNow() {
+        if (!hd.poller) return
+        PluginService.setGlobalVar(hd.shareNamespace, "snapshot", hd._snapshot())
+    }
+
+    // State changes arrive in bursts (a batch parse touches many properties), so
+    // coalesce them into one global-var write.
+    function _queuePublish() {
+        if (!hd.poller) return
+        publishTimer.restart()
+    }
+
+    function _applyShared() {
+        if (hd.poller) return
+        var s = PluginService.getGlobalVar(hd.shareNamespace, "snapshot", null)
+        if (!s || typeof s !== "object") return
+
+        hd.witness = s.witness !== undefined ? s.witness : null
+        hd.acc = s.acc !== undefined ? s.acc : ({})
+        hd.gp = s.gp !== undefined ? s.gp : ({})
+        hd.ticker = s.ticker !== undefined ? s.ticker : ({})
+        hd.schedule = s.schedule !== undefined ? s.schedule : ({})
+        hd.witnessCount = s.witnessCount !== undefined ? s.witnessCount : 0
+        hd.rank = s.rank !== undefined ? s.rank : -1
+        hd.updated = s.updated !== undefined ? s.updated : ""
+        hd.activeRpc = s.activeRpc !== undefined ? s.activeRpc : ""
+        hd.errorText = s.errorText !== undefined ? s.errorText : ""
+        hd.cgRaw = s.cgRaw !== undefined ? s.cgRaw : ({})
+        hd.cgUpdated = s.cgUpdated !== undefined ? s.cgUpdated : 0
+        hd.marketError = s.marketError !== undefined ? s.marketError : ""
+        hd.usdRate = s.usdRate !== undefined ? s.usdRate : 0
+        hd.fxError = s.fxError !== undefined ? s.fxError : ""
+        hd.loading = s.loading === true
+        hd.cgLoading = s.cgLoading === true
+        hd.fxLoading = s.fxLoading === true
+    }
+
+    // A consumer cannot fetch, so its refresh button asks the daemon to. The
+    // tick is a counter so repeated clicks are distinct global-var changes.
+    function requestRefresh() {
+        if (hd.poller) { hd.refreshAll(); return }
+        var tick = PluginService.getGlobalVar(hd.shareNamespace, "refreshTick", 0)
+        PluginService.setGlobalVar(hd.shareNamespace, "refreshTick", tick + 1)
     }
 
     // The bar pill text, independent of which host renders it. Living here
@@ -643,6 +720,7 @@ Item {
 
     // ── Fetch: Hive JSON-RPC ───────────────────────────────────────────────
     function refreshAll() {
+        if (!hd.poller) return
         hd.refresh()
         // CoinGecko's keyless endpoint is rate limited, so a manual refresh
         // should not be able to burn the budget by being clicked repeatedly.
@@ -655,6 +733,7 @@ Item {
     }
 
     function refresh() {
+        if (!hd.poller) return
         if (loading) return
         var acct = hd.accountName
         if (acct === "") { errorText = "No account set"; return }
@@ -809,6 +888,7 @@ Item {
 
     // ── Fetch: CoinGecko ───────────────────────────────────────────────────
     function cgRefresh() {
+        if (!hd.poller) return
         if (cgLoading) return
         hd.cgAsked = Date.now()
         cgLoading = true
@@ -852,6 +932,7 @@ Item {
     // not, the whole card loses its money rows. FX is a different question from
     // the price and is answered by a source that actually deals in it.
     function fxRefresh() {
+        if (!hd.poller) return
         // curCode is read directly rather than through needsRate: in a change
         // handler the derived binding can still hold the previous value, which
         // silently skipped the fetch entirely.
@@ -1076,7 +1157,7 @@ Item {
     Timer {
         interval: Math.max(300000, hd.refreshMinutes * 60000)
         repeat: true
-        running: true
+        running: hd.poller
         onTriggered: hd.refresh()
     }
 
@@ -1087,7 +1168,7 @@ Item {
     Timer {
         interval: Math.max(600000, hd.cgMinutes * 60000)
         repeat: true
-        running: true
+        running: hd.poller
         onTriggered: {
             hd.cgRefresh()
             hd.fxRefresh()
@@ -1128,6 +1209,7 @@ Item {
     // The series stays in USD whatever the display currency is, so a currency
     // change is an FX fetch and nothing else — no need to re-pull 169 points.
     onCurCodeChanged: {
+        if (!hd.poller) return
         // A rate from the previous currency is worse than no rate at all, so it
         // goes; a failed poll leaves the rate alone.
         hd.usdRate = 0
@@ -1143,8 +1225,47 @@ Item {
         }
     }
 
+    // One debounced write per burst of state changes. Consumers ignore these
+    // handlers, so applying a snapshot cannot echo back into the global var.
+    Timer {
+        id: publishTimer
+        interval: 150
+        repeat: false
+        onTriggered: hd._publishNow()
+    }
+
+    Connections {
+        target: PluginService
+
+        function onGlobalVarChanged(changedPluginId, varName) {
+            if (changedPluginId !== hd.shareNamespace) return
+            if (varName === "snapshot" && !hd.poller) hd._applyShared()
+            else if (varName === "refreshTick" && hd.poller) hd.refreshAll()
+        }
+    }
+
+    onWitnessChanged: hd._queuePublish()
+    onAccChanged: hd._queuePublish()
+    onGpChanged: hd._queuePublish()
+    onTickerChanged: hd._queuePublish()
+    onScheduleChanged: hd._queuePublish()
+    onWitnessCountChanged: hd._queuePublish()
+    onRankChanged: hd._queuePublish()
+    onUpdatedChanged: hd._queuePublish()
+    onActiveRpcChanged: hd._queuePublish()
+    onErrorTextChanged: hd._queuePublish()
+    onCgRawChanged: hd._queuePublish()
+    onCgUpdatedChanged: hd._queuePublish()
+    onMarketErrorChanged: hd._queuePublish()
+    onUsdRateChanged: hd._queuePublish()
+    onFxErrorChanged: hd._queuePublish()
+    onLoadingChanged: hd._queuePublish()
+    onCgLoadingChanged: hd._queuePublish()
+    onFxLoadingChanged: hd._queuePublish()
+
     Component.onCompleted: {
         hd._now = Date.now()
-        hd.refreshAll()
+        if (hd.poller) hd.refreshAll()
+        else hd._applyShared()
     }
 }

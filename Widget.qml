@@ -18,6 +18,7 @@ PluginComponent {
 
     HiveLogic {
         id: hd
+        poller: false
 
         account: (wiz.pluginData.account || "").trim().toLowerCase()
         rpcUrl: (wiz.pluginData.rpcUrl || "https://api.hive.blog").trim()
@@ -26,13 +27,10 @@ PluginComponent {
         currency: wiz.pluginData.currency || "usd"
         explorerBase: (wiz.pluginData.explorerBase || "https://banksia.io").trim()
 
-        // The bar instance owns notifications so a second (desktop) instance
-        // cannot duplicate them. The flags themselves live in settings.
-        notificationsEnabled: true
-        notifyMissed: hd._flag(wiz.pluginData.notifyMissed)
-        notifyRank: hd._flag(wiz.pluginData.notifyRank)
-        pluginService: wiz.pluginService
-        pluginId: wiz.pluginId
+        // The daemon polls and owns alerts; this instance only reads the shared
+        // snapshot. hostPluginId namespaces that snapshot.
+        hostService: wiz.pluginService
+        hostPluginId: wiz.pluginId
 
         refreshMinutes: {
             var n = parseInt(wiz.pluginData.refreshMinutes)
@@ -145,7 +143,7 @@ PluginComponent {
                 id: panel
                 width: parent.width
                 logic: hd
-                onRefreshRequested: logic.refreshAll()
+                onRefreshRequested: logic.requestRefresh()
             }
         }
     }

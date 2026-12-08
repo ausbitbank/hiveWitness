@@ -262,9 +262,9 @@ eq(hd._prevRank, -1, 'an account change clears the rank baseline');
 
 // ── persisted alert baselines ───────────────────────────────────────────────
 hd.accountName = 'ausbitbank';
-hd.pluginId = 'hiveWitness';
+hd.hostPluginId = 'hiveWitness';
 hd.notificationsEnabled = true;
-hd.pluginService = {
+hd.hostService = {
   data: {
     'lastMissed:ausbitbank': 2570,
     'lastRank:ausbitbank': 11
@@ -288,9 +288,9 @@ eq(hd._alertStateLoaded, true, 'the state is only loaded once');
 hd._prevMissed = 2575;
 hd._prevRank = 9;
 hd._saveAlertState();
-eq(hd.pluginService.data['lastMissed:ausbitbank'], 2575,
+eq(hd.hostService.data['lastMissed:ausbitbank'], 2575,
    'the missed baseline is saved');
-eq(hd.pluginService.data['lastRank:ausbitbank'], 9,
+eq(hd.hostService.data['lastRank:ausbitbank'], 9,
    'the rank baseline is saved');
 
 hd.accountName = 'someone';
@@ -359,6 +359,7 @@ function read(rel) {
 }
 
 const qmlFiles = [
+  'Daemon.qml',
   'Widget.qml',
   'DesktopWidget.qml',
   'Settings.qml',
@@ -388,6 +389,7 @@ const manifest = JSON.parse(read('plugin.json'));
 eq(manifest.id, 'hiveWitness', 'manifest id is stable');
 eq(manifest.license, 'MIT', 'manifest license is MIT');
 eq(manifest.requires_dms, '>=2.0.0', 'manifest requires the DIcon-era shell');
+eq(manifest.components.daemon, './Daemon.qml', 'manifest keeps a single daemon');
 eq(manifest.author !== 'a' && typeof manifest.author === 'string',
    true, 'manifest author is set');
 
