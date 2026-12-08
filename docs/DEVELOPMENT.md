@@ -108,6 +108,13 @@ alert is disabled, so enabling it later cannot fire for a past change. Alerts ar
 evaluated on the chain refresh interval, so a shorter `refreshMinutes` makes them
 timelier.
 
+Baselines are persisted through `pluginService.loadPluginState()` /
+`savePluginState()` under `lastMissed:<account>` and `lastRank:<account>`. Only
+the alerting (bar) instance reads or writes them, so the desktop copy cannot race
+the same keys. A fresh install has no state and records a baseline; a restart
+restores the previous session's values and can report a change that happened
+while the shell was off.
+
 Only the DankBar host sets `notificationsEnabled: true`; the desktop host leaves
 it false, which prevents two `HiveLogic` instances from sending the same event
 twice. Delivery is `Quickshell.execDetached(["dms", "notify", ...])`; dms must be
@@ -441,6 +448,6 @@ the FX bugs lived.
    The only expected hits are documentation words, the optional
    `cgApiKey` setting, and the author line in `plugin.json`/`LICENSE`.
 4. Update `CHANGELOG.md` and the version in `plugin.json`.
-5. Add a screenshot to the repository and reference it from the README and
-   `plugin.json` (`"screenshot": "..."`) once one is available.
+5. Keep `assets/screenshot.png` fresh and referenced from the README and
+   `plugin.json` (`"screenshot": "..."`); regenerate it after large UI changes.
 6. Commit with a clean history and push.

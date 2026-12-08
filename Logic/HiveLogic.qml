@@ -100,6 +100,11 @@ Item {
     property bool notificationsEnabled: false
     property bool notifyMissed: false
     property bool notifyRank: false
+    // Optional host services, used to persist the alert baselines across shell
+    // restarts. The data layer still works without them (in-memory only).
+    property var pluginService: null
+    property string pluginId: ""
+    property bool _alertStateLoaded: false
     // -1 means "no baseline yet": the first successful poll only records the
     // starting values and never notifies.
     property int _prevMissed: -1
@@ -353,6 +358,40 @@ Item {
     function _resetTrackers() {
         hd._prevMissed = -1
         hd._prevRank = -1
+        hd._alertStateLoaded = false
+    }
+
+    // Baselines are per account so a switch back does not compare two histories.
+    function _stateKey(name) {
+        return name + ":" + hd.accountName
+    }
+
+    // Restore the previous session's baselines once the host has handed us a
+    // service. If the host is late, _alertStateLoaded stays false and the next
+    // poll tries again.
+    function _loadAlertState() {
+        if (hd._alertStateLoaded) return
+        if (!hd.notificationsEnabled || !hd.pluginService || !hd.pluginId) return
+        if (!hd.pluginService.loadPluginState) return
+        hd._alertStateLoaded = true
+
+        var missed = parseInt(hd.pluginService.loadPluginState(
+            hd.pluginId, hd._stateKey("lastMissed"), -1), 10)
+        var rank = parseInt(hd.pluginService.loadPluginState(
+            hd.pluginId, hd._stateKey("lastRank"), -1), 10)
+        if (isFinite(missed) && missed >= 0) hd._prevMissed = missed
+        if (isFinite(rank) && rank > 0) hd._prevRank = rank
+    }
+
+    function _saveAlertState() {
+        if (!hd.notificationsEnabled || !hd.pluginService || !hd.pluginId) return
+        if (!hd.pluginService.savePluginState) return
+        if (hd._prevMissed >= 0)
+            hd.pluginService.savePluginState(hd.pluginId,
+                hd._stateKey("lastMissed"), hd._prevMissed)
+        if (hd._prevRank > 0)
+            hd.pluginService.savePluginState(hd.pluginId,
+                hd._stateKey("lastRank"), hd._prevRank)
     }
 
     // The bar pill text, independent of which host renders it. Living here
@@ -567,11 +606,10 @@ Item {
     readonly property real nextWithdrawalMs: hasAccount ? hd._utcMs(acc.next_vesting_withdrawal) : 0
     readonly property real msToNext: nextWithdrawalMs - _now
 
-    readonly property string chainTime: gp.time || ""
     readonly property real chainTimeMs: hd._utcMs(gp.time)
 
-    // The footer reads this instead of the raw timestamp: a block time is only
-    // interesting as an age, and the full ISO string ate most of the line.
+    // A block time is only interesting as an age; the full ISO string ate most
+    // of the footer line.
     readonly property string chainAge: hd.chainTimeMs > 0 && hd._now > 0
         ? hd.ago(hd._now - hd.chainTimeMs) : ""
 
@@ -712,8 +750,10 @@ Item {
         // Missed blocks are known from this response; rank may still be filled
         // in by the binary search, which tracks it separately on arrival.
         if (hd.isWitness) {
+            hd._loadAlertState()
             hd._trackMissed()
             hd._trackRank()
+            hd._saveAlertState()
         } else {
             hd._resetTrackers()
         }
@@ -757,6 +797,7 @@ Item {
         if (w.owner === hd.accountName) {
             hd.rank = rankProc.index + 1
             hd._trackRank()
+            hd._saveAlertState()
             return
         }
         if (parseInt(w.votes, 10) > hd.witnessVotes) hd._lo = rankProc.index

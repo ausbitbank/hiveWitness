@@ -31,6 +31,8 @@ PluginComponent {
         notificationsEnabled: true
         notifyMissed: hd._flag(wiz.pluginData.notifyMissed)
         notifyRank: hd._flag(wiz.pluginData.notifyRank)
+        pluginService: wiz.pluginService
+        pluginId: wiz.pluginId
 
         refreshMinutes: {
             var n = parseInt(wiz.pluginData.refreshMinutes)

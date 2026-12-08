@@ -17,9 +17,16 @@ expect an acknowledgement within a few days.
 HIVE Witness is a local desktop plugin. It does not run a server, accept inbound
 connections, or collect telemetry. The relevant surface is:
 
-- **Settings handling** — the account name, RPC URL, currency and optional
-  CoinGecko key are user-controlled.
+- **Settings handling** — the account name, RPC URL, fallback RPC URL, currency,
+  explorer base, notification flags and optional CoinGecko key are
+  user-controlled.
 - **Outbound requests** — made with `curl` using an argument array (no shell).
+  The fallback node receives the same public queries only after the primary
+  fails.
+- **Notifications** — sent locally through `dms notify`; notification content
+  never leaves the machine.
+- **External links** — opened with `Qt.openUrlExternally`; the plugin never
+  contacts the explorer itself.
 - **Optional CoinGecko key** — stored in plain text by DMS in
   `~/.config/dms/plugin_settings.json`, and visible in the `curl` process
   argument list while a request is in flight. This is a property of the DMS

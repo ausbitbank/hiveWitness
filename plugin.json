@@ -6,6 +6,7 @@
     "license": "MIT",
     "author": "ausbitbank",
     "repo": "https://github.com/ausbitbank/hiveWitness",
+    "screenshot": "https://raw.githubusercontent.com/ausbitbank/hiveWitness/main/assets/screenshot.png",
     "category": "finance",
     "icon": "hexagon",
     "type": "composite",

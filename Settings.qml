@@ -1,4 +1,5 @@
 import QtQuick
+import Quickshell
 import qs.Common
 import qs.Widgets
 import qs.Modules.Plugins
@@ -131,7 +132,7 @@ PluginSettings {
     ToggleSetting {
         settingKey: "notifyMissed"
         label: "Missed-block alerts"
-        description: "Notify when the witness's lifetime missed-block count increases between successful polls. The first poll after a restart only records a baseline. Alerts use the chain refresh interval, so a shorter interval makes them timelier."
+        description: "Notify when the witness's lifetime missed-block count increases between successful polls. Baselines persist across restarts, so a change that happened while the shell was off is reported. Alerts use the chain refresh interval, so a shorter interval makes them timelier."
         defaultValue: false
     }
 
@@ -147,6 +148,19 @@ PluginSettings {
         font.pixelSize: Theme.fontSizeSmall
         color: Theme.surfaceVariantText
         width: parent.width
+        wrapMode: Text.WordWrap
+    }
+
+    StyledText {
+        width: parent.width
+        textFormat: Text.StyledText
+        linkColor: Theme.primary
+        text: '<a href="test">Send a test notification</a> to confirm alerts reach your desktop. It uses the same dms notify path as the real events.'
+        onLinkActivated: Quickshell.execDetached(["dms", "notify", "-a", "HIVE Witness",
+                                                  "-u", "normal", "HIVE Witness test alert",
+                                                  "Missed-block and rank-change alerts are wired up."])
+        font.pixelSize: Theme.fontSizeSmall
+        color: Theme.surfaceVariantText
         wrapMode: Text.WordWrap
     }
 

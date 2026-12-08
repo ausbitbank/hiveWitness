@@ -46,6 +46,9 @@ const HEADERS = [
   'function _trackMissed(',
   'function _trackRank(',
   'function _resetTrackers(',
+  'function _stateKey(',
+  'function _loadAlertState(',
+  'function _saveAlertState(',
   'function _explorerName(',
   'function _blocksSince(',
   'function _witnessRole(',
@@ -256,6 +259,43 @@ hd._prevRank = 9;
 hd._resetTrackers();
 eq(hd._prevMissed, -1, 'an account change clears the missed baseline');
 eq(hd._prevRank, -1, 'an account change clears the rank baseline');
+
+// ── persisted alert baselines ───────────────────────────────────────────────
+hd.accountName = 'ausbitbank';
+hd.pluginId = 'hiveWitness';
+hd.notificationsEnabled = true;
+hd.pluginService = {
+  data: {
+    'lastMissed:ausbitbank': 2570,
+    'lastRank:ausbitbank': 11
+  },
+  loadPluginState: function (id, key, fallback) {
+    return this.data[key] !== undefined ? this.data[key] : fallback;
+  },
+  savePluginState: function (id, key, value) {
+    this.data[key] = value;
+  }
+};
+
+hd._alertStateLoaded = false;
+hd._prevMissed = -1;
+hd._prevRank = -1;
+hd._loadAlertState();
+eq(hd._prevMissed, 2570, 'a persisted missed baseline is restored');
+eq(hd._prevRank, 11, 'a persisted rank baseline is restored');
+eq(hd._alertStateLoaded, true, 'the state is only loaded once');
+
+hd._prevMissed = 2575;
+hd._prevRank = 9;
+hd._saveAlertState();
+eq(hd.pluginService.data['lastMissed:ausbitbank'], 2575,
+   'the missed baseline is saved');
+eq(hd.pluginService.data['lastRank:ausbitbank'], 9,
+   'the rank baseline is saved');
+
+hd.accountName = 'someone';
+eq(hd._stateKey('lastRank'), 'lastRank:someone',
+   'state keys are namespaced by account');
 
 // ── witness health ──────────────────────────────────────────────────────────
 eq(hd._blocksSince(112328705, 112328694), 11, 'block gap from the same poll');

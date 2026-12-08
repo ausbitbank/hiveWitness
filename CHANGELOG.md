@@ -21,9 +21,13 @@ All notable changes to this project are documented here. The format follows
   settings tab directly.
 - Optional fallback RPC node, tried once when the primary fails; the rank search
   follows the node that actually served the poll.
-- Opt-in missed-block and rank-change notifications through `dms notify`.
+- Opt-in missed-block and rank-change notifications through `dms notify`, with
+  baselines persisted per account across shell restarts.
 - Offline tests for explorer URLs, RPC URLs, notification flags and tracking,
   chain age, witness role, block gaps, APR conversion and bar-pill selection.
+- A rendered screenshot in `assets/screenshot.png`, referenced from the README
+  and plugin manifest.
+- A "Send a test notification" link in the settings panel.
 
 ### Changed
 

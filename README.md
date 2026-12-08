@@ -6,6 +6,8 @@ countdown, plus an off-chain portfolio value and a 7-day price sparkline.
 
 The bar pill shows the figures at a glance; clicking it opens the full card.
 
+![HIVE Witness panel](assets/screenshot.png)
+
 ## Features
 
 - **Witness standing** — rank, total votes and share of total Hive Power, with a
@@ -127,8 +129,9 @@ both fail, the footer reads `fallback: <reason>`. A successful fallback poll say
 `fallback` in the status line, and the rank lookup follows the node that actually
 served the data. URLs are validated as `http(s)` before they reach `curl`.
 
-**Missed-block** and **rank-change** alerts are opt-in. The first successful poll
-after a restart only records a baseline, and later polls compare against it. Rank
+**Missed-block** and **rank-change** alerts are opt-in. Baselines are stored in
+DMS plugin state, keyed by account, so alerts survive a shell restart; a fresh
+install records a baseline on its first poll instead of inventing a move. Rank
 alerts need both the old and new rank, so an unresolved search cannot invent a
 move. Alerts are emitted by the DankBar widget; the desktop card stays silent to
 avoid duplicates. They are delivered with `dms notify` and never leave the

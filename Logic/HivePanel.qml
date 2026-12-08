@@ -59,7 +59,6 @@ Item {
     readonly property real rankSize: narrow ? 28 : 32
     readonly property real rankSizeCompact: narrow ? 18 : 20
     readonly property real valueSize: narrow ? 14 : 15
-    readonly property real bodySize: Theme.fontSizeSmall
     readonly property real labelSize: Theme.fontSizeSmall - 1
     readonly property real metaSize: Theme.fontSizeSmall - 2
     readonly property real microSize: Theme.fontSizeSmall - 3
