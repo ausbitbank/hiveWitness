@@ -33,9 +33,24 @@ const HEADERS = [
   'function _utcMs(',
   'function _r(',
   'function compact(',
+  'function amount(',
   'function pct(',
   'function countdown(',
+  'function ago(',
   'function _series(',
+  'function _explorerBase(',
+  'function _profileUrl(',
+  'function _witnessUrl(',
+  'function _rpcUrl(',
+  'function _flag(',
+  'function _trackMissed(',
+  'function _trackRank(',
+  'function _resetTrackers(',
+  'function _explorerName(',
+  'function _blocksSince(',
+  'function _witnessRole(',
+  'function _apr(',
+  'function barParts(',
 ];
 
 const context = vm.createContext({});
@@ -80,6 +95,15 @@ eq(hd.compact(2000000000), '2B', 'billions use B');
 eq(hd.compact(-2500), '-2.5K', 'negative values keep their sign');
 eq(hd.compact(0), '0', 'zero is unchanged');
 
+// ── amount ──────────────────────────────────────────────────────────────────
+eq(hd.amount(1.099), '1.099', 'small amounts keep three decimals');
+eq(hd.amount(1234.567), '1,234.567', 'thousands are grouped below 10k');
+eq(hd.amount(9999.999), '9,999.999', 'just under ten thousand stays exact');
+eq(hd.amount(52156.609), '52.16K', 'large amounts compact');
+eq(hd.amount(-1234.5), '-1,234.500', 'negative amounts keep their sign');
+eq(hd.amount(0), '0.000', 'zero is still three decimals');
+eq(hd.amount(NaN), '—', 'non-finite amounts become a dash');
+
 // ── pct ─────────────────────────────────────────────────────────────────────
 eq(hd.pct(1.234), '+1.23%', 'positive percentages carry a plus sign');
 eq(hd.pct(-1.2), '-1.20%', 'negative percentages keep their sign');
@@ -96,13 +120,198 @@ eq(hd.countdown(2 * 3600000 + 30 * 60000), '2hrs 30mins', 'hours and minutes');
 eq(hd.countdown(86400000), '1d 0hrs', 'singular day');
 eq(hd.countdown(2 * 86400000 + 3 * 3600000), '2ds 3hrs', 'plural days');
 
+// ── ago ─────────────────────────────────────────────────────────────────────
+eq(hd.ago(0), '0s ago', 'zero is now');
+eq(hd.ago(-500), '0s ago', 'a future chain time reads as now');
+eq(hd.ago(45000), '45s ago', 'seconds');
+eq(hd.ago(120000), '2m ago', 'minutes');
+eq(hd.ago(2 * 3600000), '2h ago', 'hours');
+eq(hd.ago(2 * 86400000), '2d ago', 'days');
+eq(hd.ago(NaN), '', 'non-finite age is blank');
+
 // ── _series ─────────────────────────────────────────────────────────────────
 eq(JSON.stringify(hd._series([], 5)), '[]', 'empty series stays empty');
 eq(JSON.stringify(hd._series([[1, 5]], 10)), '[5]', 'single point survives');
 eq(JSON.stringify(hd._series([[1, 1], [2, 2], [3, 3]], 5)), '[1,2,3]',
    'target larger than input returns every point');
 eq(JSON.stringify(hd._series([[1, 10], [2, 20], [3, 30], [4, 40]], 2)),
-   '[10,30]', 'stride sampling keeps the ends');
+   '[10,40]', 'stride sampling keeps both ends');
+eq(hd._series([[1, 10], [2, 20], [3, 30], [4, 40]], 2)[1], 40,
+   'the newest sample is the final chart point');
+
+// ── explorer links ──────────────────────────────────────────────────────────
+eq(hd._explorerBase('https://banksia.io/'), 'https://banksia.io',
+   'a trailing slash is stripped');
+eq(hd._explorerBase('  https://example.org/hive//  '), 'https://example.org/hive',
+   'a path prefix is kept without trailing slashes');
+eq(hd._explorerBase('javascript:alert(1)'), 'https://banksia.io',
+   'a non-http scheme falls back to Banksia');
+eq(hd._explorerBase('https://bad host'), 'https://banksia.io',
+   'whitespace falls back to Banksia');
+eq(hd._explorerBase('https://example.org/?ref=1'), 'https://banksia.io',
+   'a query string is rejected rather than pasted before the route');
+eq(hd._explorerBase(''), 'https://banksia.io', 'an empty base falls back to Banksia');
+eq(hd._profileUrl('https://banksia.io', 'AusBitBank'),
+   'https://banksia.io/@ausbitbank', 'profile URL normalises the name');
+eq(hd._profileUrl('https://banksia.io', 'not a name'), '',
+   'an invalid name builds no URL');
+eq(hd._witnessUrl('https://banksia.io', 'ausbitbank'),
+   'https://banksia.io/witness/ausbitbank', 'witness URL uses the witness route');
+eq(hd._explorerName('https://banksia.io'), 'banksia.io',
+   'default explorer name is the host');
+eq(hd._explorerName('https://www.example.org/hive'), 'example.org',
+   'a custom host drops www and any path');
+eq(hd._explorerName('not a url'), 'banksia.io',
+   'an invalid base falls back to the Banksia name');
+
+// ── RPC URLs ────────────────────────────────────────────────────────────────
+eq(hd._rpcUrl('https://api.hive.blog', 'https://fallback'),
+   'https://api.hive.blog', 'a valid primary is kept');
+eq(hd._rpcUrl('  https://api.hive.blog/  ', 'https://fallback'),
+   'https://api.hive.blog', 'a trailing slash is stripped');
+eq(hd._rpcUrl('', 'https://fallback'), 'https://fallback',
+   'an empty primary falls back');
+eq(hd._rpcUrl('javascript:alert(1)', 'https://fallback'), 'https://fallback',
+   'a non-http scheme is rejected');
+eq(hd._rpcUrl('https://bad host', 'https://fallback'), 'https://fallback',
+   'whitespace is rejected');
+
+// ── notification flags ──────────────────────────────────────────────────────
+eq(hd._flag(true), true, 'a real boolean is accepted');
+eq(hd._flag('true'), true, 'the string true is accepted');
+eq(hd._flag(1), true, 'the number 1 is accepted');
+eq(hd._flag('1'), true, 'the string 1 is accepted');
+eq(hd._flag(false), false, 'false is rejected');
+eq(hd._flag('false'), false, 'the string false is not truthy');
+eq(hd._flag(undefined), false, 'undefined is rejected');
+eq(hd._flag('yes'), false, 'unknown strings are rejected');
+
+// ── notification tracking ───────────────────────────────────────────────────
+// _track* call hd._notify and hd.fmt at runtime; stub those so the comparison
+// logic can be exercised without a notification daemon.
+vm.runInContext(
+  'hd._notify = function (s, b) { hd.lastNotify = { summary: s, body: b } };' +
+  'hd.fmt = function (n) { return String(n) };',
+  context);
+
+hd.isWitness = true;
+hd.accountName = 'ausbitbank';
+hd.rank = 11;
+hd._prevRank = 12;
+hd.missedBlocks = 11;
+hd._prevMissed = 10;
+hd.notifyMissed = true;
+hd.notifyRank = true;
+hd.lastNotify = null;
+
+hd._trackMissed();
+eq(hd._prevMissed, 11, 'missed baseline advances');
+eq(hd.lastNotify.summary, 'HIVE witness missed 1 block',
+   'a single missed block is singular');
+eq(hd.lastNotify.body.indexOf('@ausbitbank missed 1 block (total 11)'), 0,
+   'the missed body names the account and total');
+
+hd.lastNotify = null;
+hd._trackRank();
+eq(hd._prevRank, 11, 'rank baseline advances');
+eq(hd.lastNotify.summary, 'HIVE witness rank changed',
+   'a rank move produces an alert');
+eq(hd.lastNotify.body, '@ausbitbank moved from #12 to #11',
+   'the rank body names both positions');
+
+hd._prevMissed = -1;
+hd._prevRank = -1;
+hd.lastNotify = null;
+hd._trackMissed();
+hd._trackRank();
+eq(hd.lastNotify, null, 'the first poll only records a baseline');
+eq(hd._prevMissed, 11, 'first-poll missed baseline is recorded');
+eq(hd._prevRank, 11, 'first-poll rank baseline is recorded');
+
+hd.notifyMissed = false;
+hd.missedBlocks = 13;
+hd._prevMissed = 11;
+hd.lastNotify = null;
+hd._trackMissed();
+eq(hd.lastNotify, null, 'a disabled missed alert stays silent');
+eq(hd._prevMissed, 13, 'the baseline still advances while alerts are off');
+
+hd.notifyMissed = true;
+hd.missedBlocks = 15;
+hd._prevMissed = 13;
+hd.lastNotify = null;
+hd._trackMissed();
+eq(hd.lastNotify.summary, 'HIVE witness missed 2 blocks',
+   'multiple missed blocks are plural');
+
+hd.rank = -2;
+hd._prevRank = 11;
+hd.lastNotify = null;
+hd._trackRank();
+eq(hd.lastNotify, null, 'an unresolved rank does not alert');
+eq(hd._prevRank, 11, 'an unresolved rank leaves the baseline alone');
+
+hd._prevMissed = 7;
+hd._prevRank = 9;
+hd._resetTrackers();
+eq(hd._prevMissed, -1, 'an account change clears the missed baseline');
+eq(hd._prevRank, -1, 'an account change clears the rank baseline');
+
+// ── witness health ──────────────────────────────────────────────────────────
+eq(hd._blocksSince(112328705, 112328694), 11, 'block gap from the same poll');
+eq(hd._blocksSince(100, 0), 0, 'an unset last block reads as zero');
+eq(hd._blocksSince(90, 100), 0, 'a head behind the last block clamps to zero');
+eq(hd._blocksSince(NaN, 10), 0, 'non-finite block numbers read as zero');
+
+eq(hd._witnessRole(0, 20), '', 'no rank means no role');
+eq(hd._witnessRole(1, 20), 'elected', 'the top of the list is elected');
+eq(hd._witnessRole(20, 20), 'elected', 'rank 20 is still elected');
+eq(hd._witnessRole(21, 20), 'backup', 'rank 21 is a backup, not a guaranteed slot');
+eq(hd._witnessRole(22, 20), 'backup', 'rank 22 is a backup');
+eq(hd._witnessRole(22, 0), 'backup', 'a missing schedule limit falls back to 20');
+
+eq(hd._apr(800), 8, '800 basis points is 8 percent');
+eq(hd._apr(1500), 15, '1500 basis points is 15 percent');
+eq(hd._apr(0), 0, 'zero basis points is zero');
+eq(hd._apr('nope'), 0, 'garbage basis points is zero');
+
+// ── bar pill ────────────────────────────────────────────────────────────────
+hd.accountName = 'ausbitbank';
+hd.hasAccount = true;
+hd.errorText = '';
+hd.isWitness = false;
+hd.valueCompact = '$12.3K';
+hd.rankText = '#42';
+hd.votesHp = 1234567;
+
+eq(JSON.stringify(hd.barParts('rank_votes')), '["ausbitbank"]',
+   'a non-witness falls back to the account name');
+eq(JSON.stringify(hd.barParts('rank')), '["ausbitbank"]',
+   'a non-witness has no rank to show');
+eq(JSON.stringify(hd.barParts('value')), '["$12.3K"]',
+   'a non-witness honours the value mode');
+eq(JSON.stringify(hd.barParts('rank_value')), '["$12.3K"]',
+   'a non-witness with no rank still shows value');
+
+hd.isWitness = true;
+eq(JSON.stringify(hd.barParts('rank_votes')), '["#42","1.23M"]',
+   'a witness shows rank and votes');
+eq(JSON.stringify(hd.barParts('rank_value')), '["#42","$12.3K"]',
+   'a witness shows rank and value');
+eq(JSON.stringify(hd.barParts('value')), '["$12.3K"]',
+   'a witness can show value only');
+hd.valueCompact = '';
+eq(JSON.stringify(hd.barParts('rank_value')), '["#42"]',
+   'a missing price drops back to rank');
+
+hd.accountName = '';
+eq(JSON.stringify(hd.barParts('rank')), '["set account"]',
+   'an empty account prompts for one');
+hd.accountName = 'ausbitbank';
+hd.hasAccount = false;
+hd.errorText = 'No such account';
+eq(JSON.stringify(hd.barParts('rank')), '["···"]',
+   'a failed lookup shows the placeholder');
 
 // ── Repository hygiene ──────────────────────────────────────────────────────
 function read(rel) {
@@ -125,6 +334,7 @@ for (const file of qmlFiles) {
   ok(!/\/home\//.test(text), `${file} has no absolute home path`);
   ok(!/\/tmp\//.test(text), `${file} has no scratch path`);
   ok(!/Mozilla\/5\.0/.test(text), `${file} does not impersonate a browser`);
+  ok(!/DankIcon/.test(text), `${file} uses DIcon, not the deprecated shim`);
 }
 
 ok(/property string account:\s*""/.test(read('Logic/HiveLogic.qml')),
@@ -137,6 +347,7 @@ ok(!/"author":\s*"a"/.test(read('plugin.json')),
 const manifest = JSON.parse(read('plugin.json'));
 eq(manifest.id, 'hiveWitness', 'manifest id is stable');
 eq(manifest.license, 'MIT', 'manifest license is MIT');
+eq(manifest.requires_dms, '>=2.0.0', 'manifest requires the DIcon-era shell');
 eq(manifest.author !== 'a' && typeof manifest.author === 'string',
    true, 'manifest author is set');
 

@@ -31,16 +31,23 @@ Item {
     // account. The host prompts the user to set one.
     property string account:       ""
     readonly property string accountName: String(hd.account || "").trim().toLowerCase()
+    readonly property bool needsAccount: hd.accountName === ""
     property string rpcUrl:        "https://api.hive.blog"
+    // Optional second node, tried once if the primary fails for any reason.
+    property string rpcFallback:   ""
     property int    refreshMinutes: 15
     property int    rankWindow:     50
     property string cgApiKey:       ""
     property int    cgMinutes:      15
     property string currency:       "usd"
+    // Where the account name, rank badge and footer link point. Banksia is the
+    // default because it has both the account page and a witness page; any
+    // explorer that keeps the same /@name and /witness/name routes will do.
+    property string explorerBase:  "https://banksia.io"
 
     // A descriptive agent is both honest and easier for API operators to
     // identify. Avoid impersonating a browser.
-    readonly property string userAgent: "hiveWitness/2.5.0 (DankMaterialShell plugin)"
+    readonly property string userAgent: "hiveWitness/2.6.0 (DankMaterialShell plugin)"
 
     // ── Display currency ────────────────────────────────────────────────────
     // Keyed by the lowercase code CoinGecko takes in vs_currency. Every entry is
@@ -78,9 +85,25 @@ Item {
     property var    acc:         ({})
     property var    gp:          ({})
     property var    ticker:      ({})
+    property var    schedule:    ({})
     property int    witnessCount: 0
     property int    rank:        -1
     property real   _now:        0
+
+    // Which node actually served the last successful poll, and whether this
+    // poll has already spent its one fallback attempt.
+    property string activeRpc:   ""
+    property int    _rpcAttempt: 0
+
+    // Notifications. Only the DankBar host sets notificationsEnabled, so the
+    // desktop copy of HiveLogic cannot emit a second alert for the same poll.
+    property bool notificationsEnabled: false
+    property bool notifyMissed: false
+    property bool notifyRank: false
+    // -1 means "no baseline yet": the first successful poll only records the
+    // starting values and never notifies.
+    property int _prevMissed: -1
+    property int _prevRank: -1
 
     property int _lo:    -1
     property int _hi:    -1
@@ -90,6 +113,10 @@ Item {
     property string marketError: ""
     property var    cgRaw:     ({})
     property real   cgUpdated: 0
+    // When the last market request was launched, not when it succeeded. The
+    // manual-refresh guard must still hold after a failure, or every click
+    // retries a rate-limited endpoint.
+    property real   cgAsked:   0
 
     property bool   fxLoading: false
     property string fxError:   ""
@@ -97,6 +124,11 @@ Item {
     // Whether this poll has already spent its one attempt on the fallback, so a
     // second failure stops instead of ping-ponging between the two providers.
     property bool   fxAltTried: false
+
+    // One spinner for every source: a manual refresh now updates the chain, the
+    // market series and the FX rate together, so the button must stay busy until
+    // all three have settled.
+    readonly property bool busy: hd.loading || hd.cgLoading || hd.fxLoading
 
     // ── Parsing helpers ────────────────────────────────────────────────────
     function _num(v) {
@@ -138,6 +170,17 @@ Item {
         if (!isFinite(n) || n <= 0) return "0"
         if (n < 1e6) return fmt(n)
         return compact(n)
+    }
+
+    // Balance rows need more precision than fmt() but cannot afford a full
+    // "52,156.609" next to a second asset and an APR. Keep exact three-decimal
+    // values below 10k, then compact so the row never loses its second figure.
+    function amount(n) {
+        if (!isFinite(n)) return "—"
+        if (Math.abs(n) >= 1e4) return compact(n)
+        var parts = n.toFixed(3).split(".")
+        parts[0] = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, ",")
+        return parts.join(".")
     }
 
     // Money is converted into the display currency on the way in, so only the
@@ -183,6 +226,163 @@ Item {
         return p(dt.getHours()) + ":" + p(dt.getMinutes())
     }
 
+    // A coarse "how long ago" for the chain clock. Read against the same _now
+    // tick as the powerdown countdown, so the footer cannot go stale between
+    // polls. Negative deltas (a node whose clock is slightly ahead) read as now.
+    function ago(ms) {
+        if (!isFinite(ms)) return ""
+        var s = Math.max(0, Math.round(ms / 1000))
+        if (s < 90) return s + "s ago"
+        var m = Math.round(s / 60)
+        if (m < 90) return m + "m ago"
+        var h = Math.round(m / 60)
+        if (h < 48) return h + "h ago"
+        return Math.round(h / 24) + "d ago"
+    }
+
+    // ── Explorer links ─────────────────────────────────────────────────────
+    // The base is copied into a setting, so it is validated here rather than
+    // trusted: only http(s), no whitespace or quoting, and no trailing slash.
+    // Anything else falls back to Banksia instead of reaching the browser.
+    function _explorerBase(raw) {
+        var s = String(raw || "").trim()
+        if (!/^https?:\/\/[^\s"'<>?#]+$/i.test(s)) return "https://banksia.io"
+        return s.replace(/\/+$/, "")
+    }
+
+    // The account name is already constrained before it gets this far, but the
+    // regex is repeated so the helpers can never build a URL from something
+    // that was not validated — these strings go straight to the browser.
+    function _profileUrl(base, name) {
+        var n = String(name || "").trim().toLowerCase()
+        if (!/^[a-z][a-z0-9.-]{2,15}$/.test(n)) return ""
+        return hd._explorerBase(base) + "/@" + n
+    }
+
+    function _witnessUrl(base, name) {
+        var n = String(name || "").trim().toLowerCase()
+        if (!/^[a-z][a-z0-9.-]{2,15}$/.test(n)) return ""
+        return hd._explorerBase(base) + "/witness/" + n
+    }
+
+    // RPC URLs are settings too. Only http(s), no whitespace or quoting, and a
+    // trailing slash is stripped so the two configured nodes compare cleanly.
+    function _rpcUrl(raw, fallback) {
+        var s = String(raw || "").trim()
+        if (!/^https?:\/\/[^\s"'<>]+$/i.test(s)) return fallback
+        return s.replace(/\/+$/, "")
+    }
+
+    readonly property string rpcPrimary: hd._rpcUrl(hd.rpcUrl, "https://api.hive.blog")
+    readonly property string rpcSecondary: hd._rpcUrl(hd.rpcFallback, "")
+    readonly property bool usingFallback: hd.activeRpc !== "" && hd.activeRpc !== hd.rpcPrimary
+
+    // A short host label for the footer link, so a custom explorer does not
+    // keep advertising Banksia. Falls back to the Banksia name with the base.
+    function _explorerName(base) {
+        var m = String(hd._explorerBase(base)).match(/^https?:\/\/([^\/:]+)/i)
+        return m ? m[1].replace(/^www\./i, "") : "banksia.io"
+    }
+
+    // Blocks are three seconds on Hive. head_block_number and the witness's
+    // last_confirmed_block_num come from the same poll, so their difference is
+    // exactly how long ago they signed, without trusting the local clock.
+    function _blocksSince(head, last) {
+        if (!isFinite(head) || !isFinite(last) || last <= 0 || head < last) return 0
+        return Math.round(head - last)
+    }
+
+    // Hive schedules the top max_voted_witnesses as elected consensus
+    // witnesses; the 21st slot is a standby chosen per round, so it cannot be
+    // inferred from rank. Everyone below the top 20 is a backup.
+    function _witnessRole(rank, maxVoted) {
+        if (!(rank > 0)) return ""
+        var voted = maxVoted > 0 ? maxVoted : 20
+        return rank <= voted ? "elected" : "backup"
+    }
+
+    // hbd_interest_rate is basis points (10000 = 100%), so 800 is 8.00% APR.
+    function _apr(basisPoints) {
+        var bp = hd._num(basisPoints)
+        return bp > 0 ? bp / 100 : 0
+    }
+
+    // Settings can arrive as a bool or a string depending on how they were
+    // written, and "false" is truthy in JavaScript. Normalise here.
+    function _flag(v) {
+        return v === true || v === 1 || v === "true" || v === "1"
+    }
+
+    function _notify(summary, body) {
+        if (!hd.notificationsEnabled) return
+        Quickshell.execDetached(["dms", "notify", "-a", "HIVE Witness",
+                                 "-u", "normal", summary, body])
+    }
+
+    // Compare against the previous successful poll. The baseline is always
+    // updated, even when the matching alert is disabled, so turning alerts on
+    // cannot fire for a change that happened while they were off.
+    function _trackMissed() {
+        if (!hd.isWitness) { hd._prevMissed = -1; return }
+        var missed = hd.missedBlocks
+        if (hd._prevMissed >= 0 && missed > hd._prevMissed) {
+            var delta = missed - hd._prevMissed
+            if (hd.notifyMissed) {
+                var rank = hd.rank > 0 ? " · rank #" + hd.rank : ""
+                hd._notify("HIVE witness missed " + delta + " block"
+                           + (delta === 1 ? "" : "s"),
+                           "@" + hd.accountName + " missed " + delta + " block"
+                           + (delta === 1 ? "" : "s") + " (total "
+                           + hd.fmt(missed) + ")" + rank)
+            }
+        }
+        hd._prevMissed = missed
+    }
+
+    function _trackRank() {
+        if (!hd.isWitness || hd.rank <= 0) return
+        if (hd._prevRank > 0 && hd.rank !== hd._prevRank && hd.notifyRank) {
+            hd._notify("HIVE witness rank changed",
+                       "@" + hd.accountName + " moved from #" + hd._prevRank
+                       + " to #" + hd.rank)
+        }
+        hd._prevRank = hd.rank
+    }
+
+    // A different account is a different history; start its baseline clean.
+    function _resetTrackers() {
+        hd._prevMissed = -1
+        hd._prevRank = -1
+    }
+
+    // The bar pill text, independent of which host renders it. Living here
+    // rather than in Widget.qml means both pills and the tests read one rule.
+    function barParts(mode) {
+        var m = String(mode || "rank_votes").trim().toLowerCase()
+        if (hd.accountName === "") return ["set account"]
+        if (!hd.hasAccount && hd.errorText !== "") return ["···"]
+
+        // A non-witness has no rank or votes, but still has a portfolio. The
+        // value modes used to be ignored and the pill always fell back to the
+        // account name, which made "Value only" do nothing for those accounts.
+        if (!hd.isWitness) {
+            if (m === "value" || m === "rank_value")
+                return [hd.valueCompact !== "" ? hd.valueCompact : hd.accountName]
+            return [hd.accountName]
+        }
+
+        var rank = hd.rankText
+        switch (m) {
+        case "rank":       return [rank]
+        case "value":      return [hd.valueCompact !== "" ? hd.valueCompact : rank]
+        // The value row is only worth showing once a price is known; dropping to
+        // a bare rank beats showing a lone "—" where a number was expected.
+        case "rank_value": return hd.valueCompact !== ""
+            ? [rank, hd.valueCompact] : [rank]
+        default:           return [rank, hd.compact(hd.votesHp)]
+        }
+    }
+
     // "2hrs 30mins", "45mins", "19hrs 1min", "3ds 4hrs"
     function countdown(ms) {
         if (!isFinite(ms) || ms <= 0) return "now"
@@ -220,6 +420,31 @@ Item {
     }
 
     readonly property int missedBlocks: isWitness ? (parseInt(witness.total_missed, 10) || 0) : 0
+
+    // ── Witness health ─────────────────────────────────────────────────────
+    // The elected limit comes from the schedule itself rather than a hard-coded
+    // 20 that could drift with a protocol change.
+    readonly property int maxVotedWitnesses: hd._num(schedule.max_voted_witnesses) || 20
+    readonly property string witnessRole: hd.isWitness
+        ? hd._witnessRole(hd.rank, hd.maxVotedWitnesses) : ""
+    readonly property bool electedWitness: hd.witnessRole === "elected"
+
+    readonly property real headBlockNumber: hd._num(gp.head_block_number)
+    readonly property real lastBlockNumber: isWitness
+        ? (parseInt(witness.last_confirmed_block_num, 10) || 0) : 0
+    readonly property int blocksSinceLastBlock: isWitness
+        ? hd._blocksSince(hd.headBlockNumber, hd.lastBlockNumber) : 0
+    readonly property string lastBlockText: isWitness && hd.lastBlockNumber > 0
+        ? hd.ago(hd.blocksSinceLastBlock * 3000) : ""
+    // Elected witnesses sign once per 21-block round (~63s). Allow two full
+    // rounds before flagging: a single sample taken just before their next turn
+    // can legitimately exceed one round, so >21 would cry wolf. Backups go long
+    // stretches between blocks by design and are never flagged.
+    readonly property bool lastBlockLate: hd.electedWitness && hd.blocksSinceLastBlock > 42
+
+    // HBD savings APR, straight from the chain. The rate is witness consensus
+    // (hbd_interest_rate in basis points), and only applies to HBD in savings.
+    readonly property real hbdApr: hd._apr(gp.hbd_interest_rate)
 
     readonly property real hiveBalance: hasAccount ? hd._num(acc.balance) : 0
     readonly property real hbdBalance:  hasAccount ? hd._num(acc.hbd_balance) : 0
@@ -271,9 +496,12 @@ Item {
         var out = []
         if (!points || points.length === 0) return out
         var n = Math.min(target, points.length)
-        var step = points.length / n
+        if (n === 1) { out.push(hd._num(points[0][1])); return out }
+        // Include both ends: sampling on a plain stride skips the newest point
+        // whenever the length is not a multiple of the target, which left the
+        // chart ending at a price the header had already moved past.
         for (var i = 0; i < n; i++) {
-            var k = Math.min(points.length - 1, Math.floor(i * step))
+            var k = Math.round(i * (points.length - 1) / (n - 1))
             out.push(hd._num(points[k][1]))
         }
         return out
@@ -342,14 +570,25 @@ Item {
     readonly property string chainTime: gp.time || ""
     readonly property real chainTimeMs: hd._utcMs(gp.time)
 
-    readonly property string rankText: rank > 0 ? "#" + rank : (rank === -2 ? "> " + fmt(witnessCount) : "—")
+    // The footer reads this instead of the raw timestamp: a block time is only
+    // interesting as an age, and the full ISO string ate most of the line.
+    readonly property string chainAge: hd.chainTimeMs > 0 && hd._now > 0
+        ? hd.ago(hd._now - hd.chainTimeMs) : ""
+
+    // Stable, validated destinations for the panel's links. Empty when there is
+    // no valid account, so a click can never open a half-built URL.
+    readonly property string profileUrl: hd._profileUrl(hd.explorerBase, hd.accountName)
+    readonly property string witnessUrl: hd._witnessUrl(hd.explorerBase, hd.accountName)
+    readonly property string explorerName: hd._explorerName(hd.explorerBase)
+
+    readonly property string rankText: rank > 0 ? "#" + rank : "—"
 
     // The amount landing in the next cycle, priced off-chain. The HIVE figure is
     // chain truth and stands alone; the cash half is dropped rather than shown
     // as zero while the rate is missing.
     readonly property string powerdownAmount: {
         if (!hd.poweringDown) return ""
-        var hive = hd.hive(hd.nextCycleHp) + " Hive"
+        var hive = hd.hive(hd.nextCycleHp) + " HIVE"
         return hd.nextCycleFiat > 0 ? hive + " (" + hd.money(hd.nextCycleFiat) + ")" : hive
     }
 
@@ -365,6 +604,18 @@ Item {
     }
 
     // ── Fetch: Hive JSON-RPC ───────────────────────────────────────────────
+    function refreshAll() {
+        hd.refresh()
+        // CoinGecko's keyless endpoint is rate limited, so a manual refresh
+        // should not be able to burn the budget by being clicked repeatedly.
+        // One minute is short enough to feel live and long enough to be polite.
+        // The FX rate rides the market clock, as it does on the background timer.
+        if (hd.cgAsked === 0 || Date.now() - hd.cgAsked > 60000) {
+            hd.cgRefresh()
+            hd.fxRefresh()
+        }
+    }
+
     function refresh() {
         if (loading) return
         var acct = hd.accountName
@@ -377,9 +628,25 @@ Item {
         }
         loading = true
         errorText = ""
-        proc.url = rpcUrl
+        hd._rpcAttempt = 0
+        proc.url = hd.rpcPrimary
         proc.payload = _batch()
         proc.running = true
+    }
+
+    // One retry, never a loop. If the fallback is unset, identical to the
+    // primary, or already spent, the original failure stands.
+    function _tryFallback() {
+        if (hd._rpcAttempt !== 0) return false
+        if (hd.rpcSecondary === "" || hd.rpcSecondary === hd.rpcPrimary) return false
+        hd._rpcAttempt = 1
+        hd.errorText = ""
+        hd.loading = true
+        proc.url = hd.rpcSecondary
+        proc.payload = hd._batch()
+        proc.buffer = ""
+        proc.running = true
+        return true
     }
 
     function _safe(name) {
@@ -393,7 +660,8 @@ Item {
              + '{"jsonrpc":"2.0","method":"get_dynamic_global_properties","params":[],"id":3},'
              + '{"jsonrpc":"2.0","method":"get_witness_count","params":[],"id":4},'
              + '{"jsonrpc":"2.0","method":"get_witnesses_by_vote","params":["",' + hd.rankWindow + '],"id":5},'
-             + '{"jsonrpc":"2.0","method":"get_ticker","params":[],"id":6}]'
+             + '{"jsonrpc":"2.0","method":"get_ticker","params":[],"id":6},'
+             + '{"jsonrpc":"2.0","method":"get_witness_schedule","params":[],"id":7}]'
     }
 
     function _parse(raw) {
@@ -411,6 +679,10 @@ Item {
 
         for (var k in byId) {
             if (byId[k].error) {
+                // The schedule only enriches the witness role. If a node does
+                // not serve it, keep the rank and health rows rather than
+                // throwing the whole poll away.
+                if (String(k) === "7") continue
                 errorText = "RPC " + k + ": " + String(byId[k].error.message || byId[k].error).slice(0, 60)
                 return
             }
@@ -422,6 +694,7 @@ Item {
         hd.gp = (byId[3] && byId[3].result) ? byId[3].result : ({})
         hd.witnessCount = (byId[4] && byId[4].result) ? byId[4].result : 0
         hd.ticker = (byId[6] && byId[6].result) ? byId[6].result : ({})
+        hd.schedule = (byId[7] && byId[7].result) ? byId[7].result : ({})
 
         if (!hd.hasAccount) { errorText = "No such account"; return }
         if (hd._num(hd.gp.total_vesting_shares) <= 0) { errorText = "Node sent no globals"; return }
@@ -434,6 +707,16 @@ Item {
             }
         }
         hd.updated = hd._stamp(Date.now())
+        hd.activeRpc = proc.url
+
+        // Missed blocks are known from this response; rank may still be filled
+        // in by the binary search, which tracks it separately on arrival.
+        if (hd.isWitness) {
+            hd._trackMissed()
+            hd._trackRank()
+        } else {
+            hd._resetTrackers()
+        }
 
         if (hd.rank < 0 && hd.isWitness) hd._startSearch()
     }
@@ -452,7 +735,7 @@ Item {
         var mid = Math.floor((hd._lo + hd._hi) / 2)
         if (mid < 0 || mid >= hd.witnessCount) return
         hd._steps++
-        rankProc.url = hd.rpcUrl
+        rankProc.url = hd.activeRpc !== "" ? hd.activeRpc : hd.rpcPrimary
         rankProc.index = mid
         rankProc.running = true
     }
@@ -471,7 +754,11 @@ Item {
 
         if (!w) { if (hd._hi - hd._lo <= 1) hd.rank = -2; return }
 
-        if (w.owner === hd.accountName) { hd.rank = rankProc.index + 1; return }
+        if (w.owner === hd.accountName) {
+            hd.rank = rankProc.index + 1
+            hd._trackRank()
+            return
+        }
         if (parseInt(w.votes, 10) > hd.witnessVotes) hd._lo = rankProc.index
         else hd._hi = rankProc.index
 
@@ -482,6 +769,7 @@ Item {
     // ── Fetch: CoinGecko ───────────────────────────────────────────────────
     function cgRefresh() {
         if (cgLoading) return
+        hd.cgAsked = Date.now()
         cgLoading = true
         cgProc.key = hd._apiKey()
         cgProc.running = true
@@ -607,14 +895,33 @@ Item {
 
         stderr: SplitParser {
             onRead: line => {
-                if (line && line.trim() !== "") hd.errorText = line.trim()
+                // A stderr line is surfaced directly in the card, so keep it to
+                // something that fits rather than letting curl paste a page.
+                if (line && line.trim() !== "") hd.errorText = line.trim().slice(0, 80)
             }
         }
 
         onExited: code => {
+            if (code === 0) {
+                // A successful curl can still carry an RPC or JSON error. Clear
+                // the stderr slot first; _parse fills it if this response is bad.
+                hd.errorText = ""
+                hd._parse(proc.buffer)
+                if (hd.errorText === "") {
+                    hd.loading = false
+                    proc.buffer = ""
+                    return
+                }
+                if (hd._tryFallback()) { proc.buffer = ""; return }
+                hd.loading = false
+                proc.buffer = ""
+                return
+            }
+
+            var reason = hd.errorText !== "" ? hd.errorText : "curl exited " + code
+            if (hd._tryFallback()) { proc.buffer = ""; return }
+            hd.errorText = hd._rpcAttempt === 1 ? "fallback: " + reason : reason
             hd.loading = false
-            if (code === 0) hd._parse(proc.buffer)
-            else if (hd.errorText === "") hd.errorText = "curl exited " + code
             proc.buffer = ""
         }
 
@@ -753,6 +1060,15 @@ Item {
         onTriggered: hd.refresh()
     }
 
+    // A key is only useful to the next market poll, which could be up to three
+    // hours away. Ask for a fresh one soon after the setting changes instead.
+    Timer {
+        id: cgDebounce
+        interval: 800
+        repeat: false
+        onTriggered: hd.cgRefresh()
+    }
+
     // Keeps the powerdown countdown live between chain polls.
     Timer {
         interval: 30000
@@ -761,8 +1077,12 @@ Item {
         onTriggered: hd._now = Date.now()
     }
 
-    onAccountChanged: debounce.restart()
+    onAccountChanged: {
+        hd._resetTrackers()
+        debounce.restart()
+    }
     onRpcUrlChanged: debounce.restart()
+    onCgApiKeyChanged: cgDebounce.restart()
 
     // The series stays in USD whatever the display currency is, so a currency
     // change is an FX fetch and nothing else — no need to re-pull 169 points.
@@ -784,8 +1104,6 @@ Item {
 
     Component.onCompleted: {
         hd._now = Date.now()
-        hd.refresh()
-        hd.cgRefresh()
-        hd.fxRefresh()
+        hd.refreshAll()
     }
 }

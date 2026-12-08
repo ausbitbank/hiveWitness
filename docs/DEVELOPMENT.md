@@ -43,10 +43,82 @@ Both hosts size the panel from content. The desktop card anchors left/right plus
 `height: implicitHeight` rather than `fill`, which keeps the two surfaces on the
 same sizing code.
 
-`DesktopWidget.qml` carries `defaultHeight` 392 / `minHeight` 380 so the taller
-powerdown state cannot clip. The panel is top-anchored, so surplus space in the
-inactive state appears at the bottom. Bump `popoutHeight` and `defaultHeight`
-together if rows are added.
+`DesktopWidget.qml` carries `defaultHeight` 430 / `minHeight` 418 so the taller
+powerdown state, the optional Savings row and the Last block row cannot clip.
+The panel is top-anchored, so surplus space in the inactive state appears at the
+bottom. Bump `popoutHeight` and `defaultHeight` together if rows are added. The
+popout is 440 high in the data state and 230 in the no-account setup state
+(measured from a rendered panel, not estimated).
+
+## External links
+
+The account handle and the footer link open the account page; the rank badge
+opens the witness page. Both are built in `HiveLogic`:
+
+```qml
+readonly property string profileUrl: hd._profileUrl(hd.explorerBase, hd.accountName)
+readonly property string witnessUrl: hd._witnessUrl(hd.explorerBase, hd.accountName)
+```
+
+`explorerBase` is a setting and is therefore untrusted. `_explorerBase()` only
+accepts `http(s)`, rejects whitespace and quoting characters, and strips trailing
+slashes; anything else falls back to `https://banksia.io`. The helpers repeat the
+account-name regex and return `""` for an invalid name, so a missing or bad
+setting can never produce a half-built URL or reach `Qt.openUrlExternally`.
+
+The links are plain `MouseArea`s over the text/badge rather than `Text` anchors,
+so the click target is the visible glyphs and the desktop card's background
+refresh is not triggered. Opening a link never goes through `curl` or the plugin
+process interface. The footer label is `_explorerName()`, the host of the
+configured base, so a custom explorer is named correctly.
+
+## RPC failover
+
+`rpcUrl` and `rpcFallback` are untrusted settings. `_rpcUrl()` accepts only
+`http(s)`, rejects whitespace and quoting, and strips trailing slashes; an
+invalid primary falls back to `https://api.hive.blog` and an invalid fallback
+disables itself. Both URLs reach `curl` as single argv elements.
+
+A poll makes **one** retry, never a loop:
+
+- `_rpcAttempt` is reset by `refresh()` and set to 1 by `_tryFallback()`.
+- A curl failure, empty/bad JSON, an RPC error or a missing account all flow
+  through the same `onExited` path and can trigger the fallback.
+- `activeRpc` records the node that actually served the successful poll. The
+  binary rank search uses `activeRpc` rather than the configured primary, so it
+  never mixes data from two nodes.
+- `usingFallback` compares `activeRpc` with `rpcPrimary`; the status line appends
+  `fallback` while the fallback is the source. If both fail, the error is
+  prefixed with `fallback:` so the failure is not mistaken for the primary's.
+- The schedule call is enrichment only; an error on id 7 is skipped so a node
+  that does not serve it cannot fail the whole poll.
+
+## Notifications
+
+`_prevMissed` and `_prevRank` start at `-1`, meaning no baseline. The first
+successful poll records the current values without alerting; later polls compare
+and then advance the baseline. `_trackMissed()` runs from `_parse` as soon as the
+witness record is known, while `_trackRank()` runs from `_parse` when the rank is
+inside the window and from `_compare()` when the binary search finds it.
+`_resetTrackers()` runs on account change and for non-witness accounts.
+
+Alert flags are normalised by `_flag()` because a stored value can be a bool or a
+string, and `"false"` is truthy in JavaScript. Baselines advance even when an
+alert is disabled, so enabling it later cannot fire for a past change. Alerts are
+evaluated on the chain refresh interval, so a shorter `refreshMinutes` makes them
+timelier.
+
+Only the DankBar host sets `notificationsEnabled: true`; the desktop host leaves
+it false, which prevents two `HiveLogic` instances from sending the same event
+twice. Delivery is `Quickshell.execDetached(["dms", "notify", ...])`; dms must be
+on `PATH` and the plugin already declares the `process` permission.
+
+## Icon dependency
+
+The panel and logo use `DIcon` from `qs.DCommon.Widgets`. That component arrived
+with DMS's breaking `Dank*` → `D*` rename in 2.0, so `plugin.json` requires
+`>=2.0.0`; the old `DankIcon` shim would emit a deprecation warning on every
+load.
 
 ## Bar pill width
 
@@ -63,6 +135,12 @@ successive wrong versions all passed `qmllint` and looked reasonable:
 
 The bar owns the slot; the pill sizes to its content and reports the width it
 needs via `implicitWidth`. `elide` is a last resort if the bar clips anyway.
+
+The selected figures come from `HiveLogic.barParts(mode)` rather than a binding
+in `Widget.qml`, so the horizontal and vertical pills cannot disagree and the
+rule is covered by the Node tests. A non-witness has no rank or votes, but still
+has a portfolio: the value modes show `valueCompact`, while the rank modes fall
+back to the account name.
 
 Do not try to verify this with a headless probe alone. `quickshell -p` cannot
 answer questions about a positioner whose input changes at runtime: without a
@@ -233,6 +311,36 @@ CoinGecko failure never blanks the witness data — it falls back and shows
 | 4 | `get_witness_count` | denominator for the rank |
 | 5 | `get_witnesses_by_vote` (window) | rank, usually in this one response |
 | 6 | `get_ticker` | HIVE price in HBD, and its 24h move (fallback) |
+| 7 | `get_witness_schedule` | `max_voted_witnesses`, round schedule |
+
+### Witness health
+
+- **Role** is derived from `max_voted_witnesses` in call 7, not a hard-coded 20:
+  the top slice is elected and everything below is a backup. The 21st slot is a
+  standby chosen per round, so it is deliberately not inferred from rank — the
+  plugin polls far slower than a round and would show stale information.
+- **Last block** is `head_block_number − last_confirmed_block_num` from the same
+  poll. Hive blocks are three seconds, so the gap is converted with `ago()`
+  rather than the local clock. More than 42 blocks (two full rounds, ~126s) is
+  highlighted only for elected witnesses; backups legitimately wait much longer.
+- **Missed blocks** is the lifetime `total_missed`, not a recent count. It is
+  labelled `Missed total` on the card and intentionally not warning-coloured:
+  every long-running witness has a non-zero total. The Last block row carries
+  `Last block` row carries the actionable signal.
+  The warning threshold is two full 21-block rounds (~126s), since a sample
+  taken just before the witness's next turn can legitimately exceed one round.
+- **HBD savings APR** is `hbd_interest_rate / 100`; the field is basis points, so
+  800 is 8.00%. It is shown only when there is HBD in savings.
+
+### Refresh
+
+`refreshAll()` polls the chain, and also CoinGecko and the FX provider when the
+market was last *attempted* more than a minute ago. The `busy` property is the OR
+of all three loading flags, so the footer spinner and the disabled state cover
+the whole operation rather than just the chain call. Using the attempt time
+rather than the success time keeps repeated clicks from hammering CoinGecko
+during an outage. The background timers remain independent; only a manual
+refresh fans out.
 
 ### Rank lookup
 

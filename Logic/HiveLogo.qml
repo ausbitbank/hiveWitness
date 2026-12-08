@@ -1,6 +1,7 @@
 import QtQuick
 import qs.Common
 import qs.Widgets
+import qs.DCommon.Widgets
 
 // HiveLogo.qml — the Hive mark, vendored at assets/hive.svg.
 //
@@ -56,7 +57,7 @@ Item {
     }
 
     // Shown only if the asset is missing or undecodable.
-    DankIcon {
+    DIcon {
         anchors.fill: parent
         name: "hexagon"
         size: logo.size

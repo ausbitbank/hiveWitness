@@ -8,23 +8,40 @@ The bar pill shows the figures at a glance; clicking it opens the full card.
 
 ## Features
 
-- **Witness standing** — rank, total votes, share of the vesting pool and missed
-  blocks, with a binary-search fallback for accounts outside the fetched window.
-- **Stake and balances** — liquid HIVE/HBD, savings, staked HP and delegation.
+- **Witness standing** — rank, total votes and share of total Hive Power, with a
+  binary-search fallback for accounts outside the fetched window.
+- **Witness health** — elected or backup role from the live schedule, time
+  since the last signed block, and the cumulative missed-block count. A late
+  block is highlighted for elected witnesses.
+- **Stake and balances** — liquid HIVE/HBD, savings with the chain's HBD savings
+  APR, staked HP and delegation.
 - **Powerdown** — the next weekly drip, a live countdown and the number of cycles
   left, rather than an inflated whole-schedule total.
 - **Portfolio value** — priced from CoinGecko, with the node's own HBD ticker as a
   fallback, in USD, AUD, NZD, CAD, GBP or EUR.
 - **7-day chart** — a compact interactive sparkline with hover values and a 7d
   change pill.
-- **Non-witness accounts** still show balances and stake; witness-only rows read
-  `—` instead of inventing numbers.
+- **Banksia links** — the account name, rank badge and footer link open the
+  account or witness page on [`banksia.io`](https://banksia.io), so the widget
+  is a jumping-off point rather than a dead end. The explorer is configurable.
+- **Settings shortcut** — a gear in the footer opens this plugin's settings tab
+  directly; a fresh install shows a setup card with the same button. The refresh
+  button updates the chain, and market/FX when they are more than a minute old,
+  spinning until the active requests have settled.
+- **RPC failover** — an optional second Hive node is tried once if the primary
+  fails; the footer says `fallback` when it served the data.
+- **Alerts** — opt-in missed-block and rank-change notifications through
+  `dms notify`, sent by the DankBar widget so a desktop copy cannot duplicate
+  them.
+- **Non-witness accounts** still show balances, stake and — in the value bar
+  modes — portfolio value; witness-only rows read `—` instead of inventing
+  numbers.
 - **Two surfaces, one data layer** — the popout and the desktop card render the
   same `Logic/HivePanel.qml`, so they cannot drift apart.
 
 ## Requirements
 
-- DankMaterialShell `>= 1.2.0`
+- DankMaterialShell `>= 2.0.0`
 - `curl` on `PATH`
 - Any supported compositor
 
@@ -63,9 +80,13 @@ plugin settings. A fresh install shows **No account set** until you do.
 |---|---|---|
 | Account | *(empty)* | The Hive account to display. Required. |
 | RPC node | `https://api.hive.blog` | Any Hive JSON-RPC endpoint. |
+| Fallback RPC node | *(empty)* | Optional node tried once if the primary fails. |
+| Explorer | `https://banksia.io` | Where account and witness links open. |
 | Refresh interval | 15 min | 5–180 minutes. |
 | Rank window | 50 | 10–1000 witnesses fetched in the main call. |
 | Bar pill contents | Rank · votes | See below. |
+| Missed-block alerts | Off | Notify when the lifetime missed count rises. |
+| Rank-change alerts | Off | Notify when the witness rank moves. |
 | Display currency | USD | USD, AUD, NZD, CAD, GBP, EUR. |
 | Market refresh | 15 min | 10–180 minutes. CoinGecko's keyless endpoint is rate limited. |
 | CoinGecko API key | *(empty)* | Optional demo key; raises the CoinGecko rate limit. |
@@ -82,6 +103,38 @@ plugin settings. A fresh install shows **No account set** until you do.
 The popout and desktop card always show every figure; this setting only affects
 the bar.
 
+## Banksia links
+
+The card links out to [Banksia](https://banksia.io), a Hive block explorer, so a
+figure that prompts a question has somewhere to go:
+
+| Click | Opens |
+|---|---|
+| Account handle (`@name`) | `https://banksia.io/@name` |
+| Rank badge (witnesses only) | `https://banksia.io/witness/name` |
+| `Banksia` footer link (or the configured host) | `https://banksia.io/@name` |
+
+The **Explorer** setting changes the base. Any explorer that keeps the same
+`/@name` and `/witness/name` routes works; an invalid or non-`http(s)` value
+falls back to Banksia. Opening a link hands the URL to your default browser —
+the plugin itself sends nothing extra.
+
+## RPC failover and alerts
+
+Set a **Fallback RPC node** and it is tried once whenever the primary fails with a
+connection error, bad JSON or an RPC error. Each poll makes at most one retry; if
+both fail, the footer reads `fallback: <reason>`. A successful fallback poll says
+`fallback` in the status line, and the rank lookup follows the node that actually
+served the data. URLs are validated as `http(s)` before they reach `curl`.
+
+**Missed-block** and **rank-change** alerts are opt-in. The first successful poll
+after a restart only records a baseline, and later polls compare against it. Rank
+alerts need both the old and new rank, so an unresolved search cannot invent a
+move. Alerts are emitted by the DankBar widget; the desktop card stays silent to
+avoid duplicates. They are delivered with `dms notify` and never leave the
+machine. Alerts are evaluated on the chain refresh interval, so a shorter
+interval makes them timelier.
+
 ## How the numbers are calculated
 
 - **Votes and Hive Power** both arrive from the chain as VESTS and are converted
@@ -89,6 +142,20 @@ the bar.
   HP-per-VEST rate.
 - **Rank** comes from the fetched vote-ordered window. If the account is outside
   it, a bounded binary search over the same list finds the true position.
+- **Role** comes from `get_witness_schedule`: the top `max_voted_witnesses` are
+  elected and everyone else is a backup. The 21st slot is a standby chosen per
+  round, so it is not inferred from rank. The limit is read from the node rather
+  than hard-coded.
+- **Last block** is `head_block_number − last_confirmed_block_num` from the same
+  poll, at Hive's three seconds per block. More than two full 21-block rounds
+  (about two minutes) without a block is highlighted for an elected witness;
+  backups go long stretches between blocks by design and are never flagged.
+- **Missed blocks** is the witness record's cumulative `total_missed`, not a
+  recent-window count; it is shown as `Missed total` and is deliberately not
+  coloured as a warning, since every long-running witness has a non-zero total.
+- **HBD savings APR** is `hbd_interest_rate ÷ 100` (basis points to percent),
+  shown only when there is HBD in savings. It is the chain's current consensus
+  rate, not a projection of future payments.
 - **Staked HP** is `vesting_shares − delegated_vesting_shares +
   received_vesting_shares`.
 - **Powerdown** shows one cycle: Hive withdraws once a week at exactly
@@ -109,13 +176,19 @@ The plugin talks only to these public endpoints:
 
 | Purpose | Endpoint |
 |---|---|
-| Witness record, balances, chain constants | `https://api.hive.blog` (configurable) |
+| Witness record, balances, chain constants | `https://api.hive.blog` (configurable), then the optional fallback |
 | HIVE price and 7-day series | `https://api.coingecko.com` |
 | USD FX rates (primary) | `https://api.frankfurter.dev` |
 | USD FX rates (fallback) | `https://open.er-api.com` |
 
 - **No telemetry, analytics or tracking.** The only account queried is the one
   you configure, and only public on-chain data is requested.
+- **The fallback node is optional.** If configured, the same public queries go to
+  it only when the primary fails.
+- **Alerts stay local.** They are sent through `dms notify`; notification content
+  does not leave the machine.
+- **Explorer links are opt-in.** The plugin never calls Banksia itself; clicking
+  a link hands the URL to your browser.
 - **Settings stay local**, in DMS's plugin settings store.
 - **The optional CoinGecko key** is stored in plain text by DMS in
   `~/.config/dms/plugin_settings.json`, and is visible to local processes in the
@@ -136,6 +209,8 @@ Run the logic tests (Node.js 18+, no dependencies):
 ```sh
 npm test
 ```
+
+CI runs the same suite on every push and pull request.
 
 ## License
 

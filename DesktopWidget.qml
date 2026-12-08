@@ -26,12 +26,13 @@ Item {
     property var    clearResize: null
 
     readonly property real minWidth: 300
-    // The panel is ~330px high without a powerdown and ~357px with the active
+    // The panel is ~348px high without a powerdown and ~375px with the active
     // powerdown block. minHeight must clear the taller state or the card clips
-    // it; defaultHeight adds a little breathing room.
-    readonly property real minHeight: 380
+    // it; defaultHeight adds a little breathing room. Savings and Last block are
+    // their own rows now, so both clearances grew by two lines.
+    readonly property real minHeight: 418
     readonly property real defaultWidth: 344
-    readonly property real defaultHeight: 392
+    readonly property real defaultHeight: 430
 
     // The wrapper assigns pluginService/pluginId from outside, so bindings that
     // read them can never be invalidated. Snapshot the settings and rebind on
@@ -41,7 +42,7 @@ Item {
     function reload() {
         if (!pluginService || !pluginId) { snap = ({}); return }
         var out = {}
-        var keys = ["account", "rpcUrl", "refreshMinutes", "rankWindow", "cgApiKey", "cgMinutes", "currency"]
+        var keys = ["account", "rpcUrl", "rpcFallback", "refreshMinutes", "rankWindow", "cgApiKey", "cgMinutes", "currency", "explorerBase"]
         for (var i = 0; i < keys.length; i++)
             out[keys[i]] = pluginService.loadPluginData(pluginId, keys[i], undefined)
         snap = out
@@ -64,8 +65,10 @@ Item {
 
         account:       (snap.account || "").trim().toLowerCase()
         rpcUrl:        (snap.rpcUrl || "https://api.hive.blog").trim()
+        rpcFallback:   (snap.rpcFallback || "").trim()
         cgApiKey:      snap.cgApiKey || ""
         currency:      snap.currency || "usd"
+        explorerBase:  (snap.explorerBase || "https://banksia.io").trim()
 
         refreshMinutes: {
             var n = parseInt(snap.refreshMinutes)
@@ -108,8 +111,8 @@ Item {
         MouseArea {
             anchors.fill: parent
             acceptedButtons: Qt.LeftButton
-            cursorShape: hd.loading ? Qt.BusyCursor : Qt.PointingHandCursor
-            onClicked: hd.refresh()
+            cursorShape: hd.busy ? Qt.BusyCursor : Qt.PointingHandCursor
+            onClicked: hd.refreshAll()
         }
 
         // Top-anchored and content-driven, the same sizing the popout relies
@@ -123,7 +126,7 @@ Item {
             anchors.margins: Theme.spacingM
             height: implicitHeight
             logic: hd
-            onRefreshRequested: logic.refresh()
+            onRefreshRequested: logic.refreshAll()
         }
     }
 }

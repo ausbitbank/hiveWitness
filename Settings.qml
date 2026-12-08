@@ -44,6 +44,22 @@ PluginSettings {
         defaultValue: "https://api.hive.blog"
     }
 
+    StringSetting {
+        settingKey: "rpcFallback"
+        label: "Fallback RPC node"
+        description: "Optional. Tried once if the primary node fails with a connection error, bad JSON or an RPC error. Leave blank to disable. Include https://."
+        placeholder: "optional"
+        defaultValue: ""
+    }
+
+    StringSetting {
+        settingKey: "explorerBase"
+        label: "Explorer"
+        description: "Where the account name, rank badge and footer link open. Defaults to banksia.io, which has both account and witness pages; any explorer using /@name and /witness/name routes will work. Include https://."
+        placeholder: "https://banksia.io"
+        defaultValue: "https://banksia.io"
+    }
+
     StyledRect {
         width: parent.width
         height: 1
@@ -89,7 +105,7 @@ PluginSettings {
     SelectionSetting {
         settingKey: "barMode"
         label: "Bar pill contents"
-        description: "What the DankBar pill shows. The popout and the desktop card always show everything regardless of this — it only affects the bar. A vertical bar is narrow, so it takes the first item only: rank for every option except Value only."
+        description: "What the DankBar pill shows. The popout and the desktop card always show everything regardless of this — it only affects the bar. A vertical bar is narrow, so it takes the first item only. For a non-witness account, the value modes show portfolio value and the rank modes show the account name."
         options: [
             { label: "Rank · votes in Hive Power", value: "rank_votes" },
             { label: "Rank · value", value: "rank_value" },
@@ -97,6 +113,41 @@ PluginSettings {
             { label: "Value only", value: "value" }
         ]
         defaultValue: "rank_votes"
+    }
+
+    StyledRect {
+        width: parent.width
+        height: 1
+        color: Theme.surfaceVariant
+    }
+
+    StyledText {
+        text: "Notifications"
+        font.pixelSize: Theme.fontSizeMedium
+        font.weight: Font.DemiBold
+        color: Theme.surfaceText
+    }
+
+    ToggleSetting {
+        settingKey: "notifyMissed"
+        label: "Missed-block alerts"
+        description: "Notify when the witness's lifetime missed-block count increases between successful polls. The first poll after a restart only records a baseline. Alerts use the chain refresh interval, so a shorter interval makes them timelier."
+        defaultValue: false
+    }
+
+    ToggleSetting {
+        settingKey: "notifyRank"
+        label: "Rank-change alerts"
+        description: "Notify when the witness rank changes between successful polls. Only the DankBar widget sends alerts, so a desktop-only setup stays silent."
+        defaultValue: false
+    }
+
+    StyledText {
+        text: "Alerts are sent through dms notify and are off by default. Rank changes are only reported when both the previous and current rank are known, so a failed or still-searching lookup cannot invent a move."
+        font.pixelSize: Theme.fontSizeSmall
+        color: Theme.surfaceVariantText
+        width: parent.width
+        wrapMode: Text.WordWrap
     }
 
     StyledRect {
@@ -189,10 +240,50 @@ PluginSettings {
     }
 
     StyledText {
+        text: "Role is read from the witness schedule: the node reports how many elected witnesses a round holds, so the label under your name follows the chain rather than a hard-coded 20. The extra standby slot is chosen per round, so backups are not labelled by rank. Last block is the gap between the chain head and your last_confirmed_block_num, converted at three seconds per block; more than two full 21-block rounds (about two minutes) is highlighted for elected witnesses, while backups legitimately wait longer. Missed total is the lifetime cumulative count."
+        font.pixelSize: Theme.fontSizeSmall
+        color: Theme.surfaceVariantText
+        width: parent.width
+        wrapMode: Text.WordWrap
+    }
+
+    StyledText {
+        text: "HBD savings APR is the chain's hbd_interest_rate in basis points (800 = 8.00%), shown only when there is HBD in savings. It is the current consensus rate, not a projection of future payments."
+        font.pixelSize: Theme.fontSizeSmall
+        color: Theme.surfaceVariantText
+        width: parent.width
+        wrapMode: Text.WordWrap
+    }
+
+    StyledText {
         text: "The 24h figure is the 24h price move applied to your current balances, weighted by exposure — the HBD side does not move. It is a price move, not a portfolio delta: it cannot see deposits, withdrawals or the powerdown drip, since Hive cannot report an account's balance as of a past block. The 7d figure under the sparkline is the plain price change across the window."
         font.pixelSize: Theme.fontSizeSmall
         color: Theme.surfaceVariantText
         width: parent.width
+        wrapMode: Text.WordWrap
+    }
+
+    StyledRect {
+        width: parent.width
+        height: 1
+        color: Theme.surfaceVariant
+    }
+
+    StyledText {
+        text: "Links"
+        font.pixelSize: Theme.fontSizeMedium
+        font.weight: Font.DemiBold
+        color: Theme.surfaceText
+    }
+
+    StyledText {
+        width: parent.width
+        textFormat: Text.StyledText
+        linkColor: Theme.primary
+        text: 'Account and witness pages open on the configured explorer — <a href="https://banksia.io">banksia.io</a> by default. Source, issues and release notes live at <a href="https://github.com/ausbitbank/hiveWitness">github.com/ausbitbank/hiveWitness</a>.'
+        onLinkActivated: url => Qt.openUrlExternally(url)
+        font.pixelSize: Theme.fontSizeSmall
+        color: Theme.surfaceVariantText
         wrapMode: Text.WordWrap
     }
 }

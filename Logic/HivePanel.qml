@@ -1,6 +1,8 @@
 import QtQuick
+import Quickshell
 import qs.Common
 import qs.Widgets
+import qs.DCommon.Widgets
 
 // HivePanel.qml — the one layout, rendered identically by the bar popout and the
 // desktop widget. Both hosts pass the same HiveLogic instance as `logic`, so the
@@ -27,6 +29,26 @@ Item {
 
     property var  logic: null
     signal refreshRequested()
+
+    // External links leave the plugin entirely, so they are opened with the
+    // desktop handler rather than through any plugin process. A null-safe
+    // wrapper keeps the call sites free of cluttered guards.
+    function openUrl(url) {
+        if (url !== undefined && url !== null && url !== "")
+            Qt.openUrlExternally(url)
+    }
+
+    // Deep-link straight to this plugin's settings tab instead of dropping the
+    // user at the top of the settings window. The tab id exists for every
+    // installed plugin (settings tabs lists plugin:<id>).
+    function openSettings() {
+        Quickshell.execDetached(["dms", "ipc", "call", "settings",
+                                 "openWith", "plugin:hiveWitness"])
+    }
+
+    readonly property bool hasProfile: logic !== null && logic.profileUrl !== ""
+    readonly property bool hasWitnessPage: hasProfile && logic.isWitness
+    readonly property bool empty: logic !== null && logic.needsAccount
 
     // ── Design tokens ────────────────────────────────────────────────────────
     readonly property real gutter: 4
@@ -61,19 +83,23 @@ Item {
     readonly property bool heroNumeric: logic !== null && logic.rank > 0
 
     // ── Summary figures ──────────────────────────────────────────────────────
+    readonly property string savingsLabel:
+        logic !== null && logic.hbdSavings > 0 && logic.hbdApr > 0
+            ? "Savings · " + logic.hbdApr.toFixed(2) + "% APR" : "Savings"
+
     readonly property string heroVotesText: {
         if (logic === null) return "—"
+        if (logic.accountName === "") return "no account set"
         if (!logic.isWitness) return "not a witness"
         return logic.compact(logic.votesHp) + " HP votes"
     }
 
     readonly property string accountLine: {
-        if (logic === null) return ""
-        if (!logic.isWitness) return logic.accountName
-        var s = logic.accountName + " · " + logic.shareOfSupply.toFixed(2) + "%"
-        if (logic.witnessCount > 0)
-            s += " · " + logic.fmt(logic.witnessCount) + " witnesses"
-        return s
+        if (logic === null || logic.accountName === "") return ""
+        var name = "@" + logic.accountName
+        if (logic.witnessRole !== "") name += " · " + logic.witnessRole
+        if (!logic.isWitness) return name
+        return name + " · " + logic.shareOfSupply.toFixed(2) + "% of HP"
     }
 
     readonly property string valueText:
@@ -138,9 +164,9 @@ Item {
         if (logic === null) return ""
         if (logic.errorText !== "") return logic.errorText
         if (logic.cgError !== "") return "market: " + logic.cgError
-        var t = logic.chainTime
-        return (panel.isLive ? "live · " : "") + "chain "
-            + (t ? t.replace("T", " ").replace("Z", "") : "—")
+        var age = logic.chainAge !== "" ? logic.chainAge : "—"
+        return (panel.isLive ? "live · " : "") + "chain " + age
+            + (logic.usingFallback ? " · fallback" : "")
     }
 
     readonly property string footerMeta: {
@@ -274,7 +300,12 @@ Item {
                     color: Qt.rgba(panel.accent.r, panel.accent.g, panel.accent.b, 0.10)
                     border.width: 1
                     border.color: Qt.rgba(panel.accent.r, panel.accent.g,
-                                          panel.accent.b, 0.20)
+                                          panel.accent.b,
+                                          rankMa.containsMouse && rankMa.enabled
+                                              ? 0.45 : 0.20)
+                    Behavior on border.color {
+                        ColorAnimation { duration: 120 }
+                    }
 
                     StyledText {
                         id: rankText
@@ -285,6 +316,17 @@ Item {
                         font.weight: Font.Bold
                         font.letterSpacing: -0.6
                         color: panel.accent
+                    }
+
+                    // The rank badge is the natural door into the witness page:
+                    // it is the figure that page explains.
+                    MouseArea {
+                        id: rankMa
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        enabled: panel.hasWitnessPage
+                        cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                        onClicked: panel.openUrl(panel.logic.witnessUrl)
                     }
                 }
 
@@ -308,13 +350,104 @@ Item {
                         elide: Text.ElideRight
                     }
 
-                    StyledText {
+                    Item {
                         width: parent.width
-                        text: panel.accountLine
-                        font.pixelSize: panel.metaSize
-                        color: panel.mutedText
-                        wrapMode: Text.NoWrap
-                        elide: Text.ElideRight
+                        height: accountText.implicitHeight
+
+                        StyledText {
+                            id: accountText
+                            width: parent.width
+                            text: panel.accountLine
+                            font.pixelSize: panel.metaSize
+                            font.underline: accountMa.containsMouse && accountMa.enabled
+                            color: accountMa.containsMouse && accountMa.enabled
+                                ? Theme.surfaceText : panel.mutedText
+                            wrapMode: Text.NoWrap
+                            elide: Text.ElideRight
+                            Behavior on color {
+                                ColorAnimation { duration: 120 }
+                            }
+                        }
+
+                        // The handle opens the account's Banksia profile, which
+                        // is where the rest of the on-chain picture lives.
+                        MouseArea {
+                            id: accountMa
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            enabled: panel.hasProfile
+                            cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                            onClicked: panel.openUrl(panel.logic.profileUrl)
+                        }
+                    }
+                }
+            }
+
+            // ── Empty state ─────────────────────────────────────────────────
+            // A fresh install has nothing to draw. Say what is missing and put
+            // the settings button where the eye lands, rather than showing a
+            // card full of zeroes.
+            Column {
+                width: parent.width
+                spacing: Theme.spacingXS
+                visible: panel.empty
+
+                StyledText {
+                    text: "Set up your witness view"
+                    font.pixelSize: panel.valueSize
+                    font.weight: Font.DemiBold
+                    color: Theme.surfaceText
+                }
+
+                StyledText {
+                    width: parent.width
+                    text: "Add your account to see witness standing, stake and portfolio value."
+                    font.pixelSize: panel.metaSize
+                    color: panel.mutedText
+                    wrapMode: Text.WordWrap
+                }
+
+                Rectangle {
+                    id: setupButton
+                    x: Math.round((parent.width - width) / 2)
+                    width: setupRow.implicitWidth + 22
+                    height: 30
+                    radius: Theme.cornerRadiusS
+                    color: setupMa.containsMouse
+                        ? Qt.rgba(Theme.primary.r, Theme.primary.g, Theme.primary.b, 0.18)
+                        : Qt.rgba(Theme.primary.r, Theme.primary.g, Theme.primary.b, 0.10)
+                    border.width: 1
+                    border.color: Qt.rgba(Theme.primary.r, Theme.primary.g,
+                                          Theme.primary.b, 0.32)
+                    Behavior on color {
+                        ColorAnimation { duration: 120 }
+                    }
+
+                    Row {
+                        id: setupRow
+                        anchors.centerIn: parent
+                        spacing: 6
+
+                        DIcon {
+                            name: "settings"
+                            size: 14
+                            color: Theme.primary
+                        }
+
+                        StyledText {
+                            text: "Open plugin settings"
+                            font.pixelSize: panel.labelSize
+                            font.weight: Font.DemiBold
+                            color: Theme.primary
+                        }
+                    }
+
+                    MouseArea {
+                        id: setupMa
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: panel.openSettings()
                     }
                 }
             }
@@ -325,6 +458,7 @@ Item {
             Column {
                 width: parent.width
                 spacing: 1
+                visible: !panel.empty
 
                 Item {
                     width: parent.width
@@ -397,7 +531,7 @@ Item {
             Column {
                 width: parent.width
                 spacing: 3
-                visible: logic !== null && logic.cgHave
+                visible: !panel.empty && logic !== null && logic.cgHave
 
                 Item {
                     width: parent.width
@@ -436,12 +570,15 @@ Item {
             }
         }
 
-        Rule {}
+        Rule {
+            visible: !panel.empty
+        }
 
         // ── Balances and witness stake ──────────────────────────────────────
         Column {
             width: parent.width
             spacing: 2
+            visible: !panel.empty
 
             StyledText {
                 text: "BALANCES"
@@ -456,12 +593,22 @@ Item {
                 label: "Liquid"
                 labelShare: 0.20
                 value: logic === null ? ""
-                    : logic.hiveBalance.toFixed(3) + " HIVE"
-                      + (logic.hiveSavings > 0
-                         ? " +" + logic.hiveSavings.toFixed(3) + " sav" : "")
-                      + "   ·   " + logic.hbdBalance.toFixed(3) + " HBD"
-                      + (logic.hbdSavings > 0
-                         ? " +" + logic.hbdSavings.toFixed(3) + " sav" : "")
+                    : logic.amount(logic.hiveBalance) + " HIVE"
+                      + "   ·   " + logic.amount(logic.hbdBalance) + " HBD"
+            }
+
+            // Savings used to ride on the Liquid row as two extra "+x sav"
+            // clauses, which pushed the HBD half off the end on narrow cards.
+            // It only appears when there is something in it. The APR lives in
+            // the label so large balances keep both assets on one line.
+            StatRow {
+                width: parent.width
+                visible: logic !== null
+                    && (logic.hiveSavings > 0 || logic.hbdSavings > 0)
+                label: panel.savingsLabel
+                value: logic === null ? ""
+                    : logic.amount(logic.hiveSavings) + " HIVE"
+                      + "   ·   " + logic.amount(logic.hbdSavings) + " HBD"
             }
 
             StatRow {
@@ -478,10 +625,20 @@ Item {
 
             StatRow {
                 width: parent.width
-                label: "Missed blocks"
+                label: "Missed total"
                 value: logic !== null && logic.isWitness
                     ? logic.fmt(logic.missedBlocks) : "—"
-                valueColor: logic !== null && logic.missedBlocks > 0
+            }
+
+            // Time since this witness last signed, from block numbers in the
+            // same poll. Only meaningful while it exists (i.e. is a witness).
+            StatRow {
+                width: parent.width
+                visible: logic !== null && logic.isWitness
+                    && logic.lastBlockText !== ""
+                label: "Last block"
+                value: logic !== null ? logic.lastBlockText : ""
+                valueColor: logic !== null && logic.lastBlockLate
                     ? Theme.warning : Theme.surfaceText
             }
 
@@ -558,7 +715,9 @@ Item {
             }
         }
 
-        Rule {}
+        Rule {
+            visible: !panel.empty
+        }
 
         // ── Footer: state, chain/freshness, refresh ────────────────────────
         Row {
@@ -584,9 +743,44 @@ Item {
                     ? Theme.warning : panel.faintText
                 wrapMode: Text.NoWrap
                 elide: Text.ElideRight
-                width: Math.max(0, parent.width - 6 - refreshBox.width
-                                - parent.spacing * 2)
+                width: Math.max(0, parent.width - 6 - settingsBox.width
+                                - refreshBox.width - parent.spacing * 3)
                 anchors.verticalCenter: parent.verticalCenter
+            }
+
+            Rectangle {
+                id: settingsBox
+                width: 26
+                height: 26
+                radius: Theme.cornerRadiusS
+                color: settingsMa.pressed
+                    ? Qt.rgba(Theme.primary.r, Theme.primary.g, Theme.primary.b, 0.18)
+                    : (settingsMa.containsMouse
+                       ? Qt.rgba(Theme.primary.r, Theme.primary.g, Theme.primary.b, 0.10)
+                       : "transparent")
+                border.width: 1
+                border.color: settingsMa.containsMouse
+                    ? Qt.rgba(Theme.primary.r, Theme.primary.g, Theme.primary.b, 0.45)
+                    : Qt.rgba(Theme.outline.r, Theme.outline.g, Theme.outline.b, 0.35)
+                anchors.verticalCenter: parent.verticalCenter
+                Behavior on color {
+                    ColorAnimation { duration: 120 }
+                }
+
+                DIcon {
+                    name: "settings"
+                    size: 15
+                    color: settingsMa.containsMouse ? Theme.primary : Theme.surfaceText
+                    anchors.centerIn: parent
+                }
+
+                MouseArea {
+                    id: settingsMa
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: panel.openSettings()
+                }
             }
 
             Rectangle {
@@ -594,26 +788,30 @@ Item {
                 width: 26
                 height: 26
                 radius: Theme.cornerRadiusS
-                color: refreshMa.pressed ? Theme.buttonPressed
-                    : (refreshMa.containsMouse ? Theme.buttonHover : Theme.buttonBg)
+                color: refreshMa.pressed
+                    ? Qt.rgba(Theme.primary.r, Theme.primary.g, Theme.primary.b, 0.18)
+                    : (refreshMa.containsMouse
+                       ? Qt.rgba(Theme.primary.r, Theme.primary.g, Theme.primary.b, 0.10)
+                       : "transparent")
                 border.width: 1
                 border.color: refreshMa.containsMouse
-                    ? Qt.rgba(Theme.primary.r, Theme.primary.g, Theme.primary.b, 0.35)
+                    ? Qt.rgba(Theme.primary.r, Theme.primary.g, Theme.primary.b, 0.45)
                     : Qt.rgba(Theme.outline.r, Theme.outline.g, Theme.outline.b, 0.35)
                 anchors.verticalCenter: parent.verticalCenter
                 Behavior on color {
                     ColorAnimation { duration: 120 }
                 }
 
-                DankIcon {
+                DIcon {
                     id: refreshIcon
-                    name: logic !== null && logic.loading ? "sync" : "refresh"
+                    name: logic !== null && logic.busy ? "sync" : "refresh"
                     size: 15
-                    color: refreshMa.enabled ? Theme.buttonText : Theme.surfaceVariantText
+                    color: !refreshMa.enabled ? Theme.surfaceVariantText
+                        : (refreshMa.containsMouse ? Theme.primary : Theme.surfaceText)
                     anchors.centerIn: parent
 
                     RotationAnimator on rotation {
-                        running: logic !== null && logic.loading
+                        running: logic !== null && logic.busy
                         from: 0
                         to: 360
                         duration: 900
@@ -627,19 +825,66 @@ Item {
                     anchors.fill: parent
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
-                    enabled: logic !== null && !logic.loading
+                    enabled: logic !== null && !logic.busy
                     onClicked: panel.refreshRequested()
                 }
             }
         }
 
-        StyledText {
+        // Freshness on the left, the way out to the explorer on the right.
+        // Keeping the link on this quiet line leaves the status row its width.
+        Item {
             width: parent.width
-            text: panel.footerMeta
-            font.pixelSize: panel.microSize
-            color: panel.faintText
-            wrapMode: Text.NoWrap
-            elide: Text.ElideRight
+            height: Math.max(footerMetaText.implicitHeight, banksiaLink.height)
+
+            StyledText {
+                id: footerMetaText
+                anchors.left: parent.left
+                anchors.verticalCenter: parent.verticalCenter
+                width: Math.max(0, parent.width
+                                - (banksiaLink.visible
+                                   ? banksiaLink.width + Theme.spacingS : 0))
+                text: panel.footerMeta
+                font.pixelSize: panel.microSize
+                color: panel.faintText
+                wrapMode: Text.NoWrap
+                elide: Text.ElideRight
+            }
+
+            Row {
+                id: banksiaLink
+                visible: panel.hasProfile
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: 3
+
+                StyledText {
+                    text: logic !== null ? logic.explorerName : ""
+                    font.pixelSize: panel.microSize
+                    font.weight: Font.DemiBold
+                    font.underline: banksiaMa.containsMouse
+                    color: banksiaMa.containsMouse ? Theme.primary : panel.faintText
+                    wrapMode: Text.NoWrap
+                    Behavior on color {
+                        ColorAnimation { duration: 120 }
+                    }
+                }
+
+                DIcon {
+                    name: "open_in_new"
+                    size: panel.microSize + 3
+                    color: banksiaMa.containsMouse ? Theme.primary : panel.faintText
+                }
+            }
+
+            MouseArea {
+                id: banksiaMa
+                anchors.fill: banksiaLink
+                hoverEnabled: true
+                enabled: panel.hasProfile
+                cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                onClicked: panel.openUrl(panel.logic.profileUrl)
+            }
         }
     }
 }

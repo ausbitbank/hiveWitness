@@ -21,8 +21,16 @@ PluginComponent {
 
         account: (wiz.pluginData.account || "").trim().toLowerCase()
         rpcUrl: (wiz.pluginData.rpcUrl || "https://api.hive.blog").trim()
+        rpcFallback: (wiz.pluginData.rpcFallback || "").trim()
         cgApiKey: wiz.pluginData.cgApiKey || ""
         currency: wiz.pluginData.currency || "usd"
+        explorerBase: (wiz.pluginData.explorerBase || "https://banksia.io").trim()
+
+        // The bar instance owns notifications so a second (desktop) instance
+        // cannot duplicate them. The flags themselves live in settings.
+        notificationsEnabled: true
+        notifyMissed: hd._flag(wiz.pluginData.notifyMissed)
+        notifyRank: hd._flag(wiz.pluginData.notifyRank)
 
         refreshMinutes: {
             var n = parseInt(wiz.pluginData.refreshMinutes)
@@ -43,26 +51,8 @@ PluginComponent {
         : (hd.isWitness ? Theme.primary : Theme.surfaceVariantText)
 
     // ── What the bar shows ──────────────────────────────────────────────────
-    // barMode picks the figures; both pills read from the same list, so the
-    // vertical bar can never show something the horizontal one would not.
-    readonly property string barMode: String(wiz.pluginData.barMode || "rank_votes")
-        .trim().toLowerCase()
-
-    readonly property var barParts: {
-        if (hd.accountName === "") return ["set account"]
-        if (!hd.hasAccount && hd.errorText !== "") return ["···"]
-        if (!hd.isWitness) return [hd.accountName]
-        var rank = hd.rankText
-        switch (wiz.barMode) {
-        case "rank":       return [rank]
-        case "value":      return [hd.valueCompact !== "" ? hd.valueCompact : rank]
-        // The value row is only worth showing once a price is known; dropping to
-        // a bare rank beats showing a lone "—" where a number was expected.
-        case "rank_value": return hd.valueCompact !== ""
-            ? [rank, hd.valueCompact] : [rank]
-        default:           return [rank, hd.compact(hd.votesHp)]
-        }
-    }
+    // The rule lives in HiveLogic so both pills and the tests share it.
+    readonly property var barParts: hd.barParts(wiz.pluginData.barMode || "rank_votes")
 
     readonly property string barText: wiz.barParts.join(" · ")
 
@@ -136,13 +126,16 @@ PluginComponent {
     }
 
     // ── Popout ────────────────────────────────────────────────────────────────
+    // 440 is the measured worst case: savings (with APR) plus an active
+    // powerdown plus the last-block row, with the popout header. A fresh install
+    // only needs the setup card.
     popoutWidth: 344
-    popoutHeight: 424
+    popoutHeight: hd.needsAccount ? 230 : 440
 
     popoutContent: Component {
         PopoutComponent {
             headerText: "HIVE"
-            detailsText: hd.accountName
+            detailsText: hd.accountName !== "" ? "@" + hd.accountName : ""
             showCloseButton: true
             closePopout: closePopoutFn
 
@@ -150,7 +143,7 @@ PluginComponent {
                 id: panel
                 width: parent.width
                 logic: hd
-                onRefreshRequested: logic.refresh()
+                onRefreshRequested: logic.refreshAll()
             }
         }
     }
