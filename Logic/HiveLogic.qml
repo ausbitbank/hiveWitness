@@ -53,7 +53,7 @@ Item {
 
     // A descriptive agent is both honest and easier for API operators to
     // identify. Avoid impersonating a browser.
-    readonly property string userAgent: "hiveWitness/2.7.0 (DankMaterialShell plugin)"
+    readonly property string userAgent: "hiveWitness/2.8.0 (DankMaterialShell plugin)"
 
     // ── Display currency ────────────────────────────────────────────────────
     // Keyed by the lowercase code CoinGecko takes in vs_currency. Every entry is
@@ -87,6 +87,9 @@ Item {
     property bool   loading:     false
     property string errorText:   ""
     property string updated:     ""
+    // Epoch ms of the last successful chain poll, for stale detection. updated
+    // stays the short HH:MM string used by the daemon IPC.
+    property real   nodeUpdated: 0
     property var    witness:     ({})
     property var    acc:         ({})
     property var    gp:          ({})
@@ -101,11 +104,15 @@ Item {
     property string activeRpc:   ""
     property int    _rpcAttempt: 0
 
-    // Notifications. Only the DankBar host sets notificationsEnabled, so the
-    // desktop copy of HiveLogic cannot emit a second alert for the same poll.
+    // Notifications. Only the daemon sets notificationsEnabled; consumers leave
+    // it false, so one poll cannot produce two alerts.
     property bool notificationsEnabled: false
     property bool notifyMissed: false
     property bool notifyRank: false
+    // Minimum minutes between rank-change alerts. Missed-block alerts are never
+    // held back. 0 disables the cooldown.
+    property int alertCooldown: 30
+    property real _lastRankNotify: 0
     // Optional host services, used to persist the alert baselines across shell
     // restarts. The data layer still works without them (in-memory only).
     property var hostService: null
@@ -251,6 +258,25 @@ Item {
         return Math.round(h / 24) + "d ago"
     }
 
+    // A short, UTC calendar date for the end of a powerdown. Chain timestamps
+    // are UTC; using UTC here keeps the date deterministic across host zones.
+    function _shortDate(ms) {
+        if (!isFinite(ms) || ms <= 0) return ""
+        var d = new Date(ms)
+        var months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun",
+                      "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+        return d.getUTCDate() + " " + months[d.getUTCMonth()] + " "
+            + String(d.getUTCFullYear()).slice(2)
+    }
+
+    // Data is stale once it is older than two refresh windows (with a floor so
+    // the default 15-minute clocks are not jumpy).
+    function _stale(ageMs, minutes, floorMs) {
+        if (!isFinite(ageMs) || ageMs < 0) return false
+        return ageMs > Math.max(2 * minutes * 60000, floorMs)
+    }
+
+
     // ── Explorer links ─────────────────────────────────────────────────────
     // The base is copied into a setting, so it is validated here rather than
     // trusted: only http(s), no whitespace or quoting, and no trailing slash.
@@ -352,10 +378,15 @@ Item {
 
     function _trackRank() {
         if (!hd.isWitness || hd.rank <= 0) return
-        if (hd._prevRank > 0 && hd.rank !== hd._prevRank && hd.notifyRank) {
-            hd._notify("HIVE witness rank changed",
-                       "@" + hd.accountName + " moved from #" + hd._prevRank
-                       + " to #" + hd.rank)
+        if (hd._prevRank > 0 && hd.rank !== hd._prevRank) {
+            var cooling = hd.alertCooldown > 0 && hd._lastRankNotify > 0
+                && Date.now() - hd._lastRankNotify < hd.alertCooldown * 60000
+            if (hd.notifyRank && !cooling) {
+                hd._notify("HIVE witness rank changed",
+                           "@" + hd.accountName + " moved from #" + hd._prevRank
+                           + " to #" + hd.rank)
+                hd._lastRankNotify = Date.now()
+            }
         }
         hd._prevRank = hd.rank
     }
@@ -364,6 +395,7 @@ Item {
     function _resetTrackers() {
         hd._prevMissed = -1
         hd._prevRank = -1
+        hd._lastRankNotify = 0
         hd._alertStateLoaded = false
     }
 
@@ -413,6 +445,7 @@ Item {
             witnessCount: hd.witnessCount,
             rank: hd.rank,
             updated: hd.updated,
+            nodeUpdated: hd.nodeUpdated,
             activeRpc: hd.activeRpc,
             errorText: hd.errorText,
             cgRaw: hd.cgRaw,
@@ -451,6 +484,7 @@ Item {
         hd.witnessCount = s.witnessCount !== undefined ? s.witnessCount : 0
         hd.rank = s.rank !== undefined ? s.rank : -1
         hd.updated = s.updated !== undefined ? s.updated : ""
+        hd.nodeUpdated = s.nodeUpdated !== undefined ? s.nodeUpdated : 0
         hd.activeRpc = s.activeRpc !== undefined ? s.activeRpc : ""
         hd.errorText = s.errorText !== undefined ? s.errorText : ""
         hd.cgRaw = s.cgRaw !== undefined ? s.cgRaw : ({})
@@ -640,14 +674,18 @@ Item {
     readonly property real totalValue: hiveSide * price + hbdSide * fxRate
 
     // 24h value move, weighted by exposure: the HIVE side re-prices at the
-    // 24h move, the HBD side does not move at all. Both sides are in display
-    // currency, so the ratio holds in any of them.
-    readonly property real valueMove24h: {
+    // 24h move, the HBD side does not move at all. Both the percentage and the
+    // absolute figure come from the same before/after pair.
+    readonly property real valueBefore24h: {
         if (hiveSide <= 0 || price <= 0) return 0
-        var then = price / (1 + change24h / 100)
-        var before = hiveSide * then + hbdSide * fxRate
-        return before > 0 ? (totalValue - before) / before * 100 : 0
+        var denom = 1 + change24h / 100
+        if (denom <= 0) return totalValue
+        return hiveSide * (price / denom) + hbdSide * fxRate
     }
+    readonly property real valueMove24hAbs: (hiveSide > 0 && price > 0)
+        ? totalValue - valueBefore24h : 0
+    readonly property real valueMove24h: valueBefore24h > 0
+        ? (totalValue - valueBefore24h) / valueBefore24h * 100 : 0
     readonly property bool valueValid: price > 0 && totalValue > 0
 
     // Compact cash, for the bar pill: the pill is short on width, so a full
@@ -683,12 +721,32 @@ Item {
     readonly property real nextWithdrawalMs: hasAccount ? hd._utcMs(acc.next_vesting_withdrawal) : 0
     readonly property real msToNext: nextWithdrawalMs - _now
 
+    // The last drip is (cyclesLeft - 1) weekly intervals after the next one.
+    readonly property real powerdownEndMs: {
+        if (!hd.poweringDown || hd.nextWithdrawalMs <= 0) return 0
+        var cycles = Math.max(1, hd.cyclesLeft)
+        return hd.nextWithdrawalMs + (cycles - 1) * 7 * 86400000
+    }
+    readonly property string powerdownEndText: hd._shortDate(hd.powerdownEndMs)
+
     readonly property real chainTimeMs: hd._utcMs(gp.time)
 
     // A block time is only interesting as an age; the full ISO string ate most
     // of the footer line.
     readonly property string chainAge: hd.chainTimeMs > 0 && hd._now > 0
         ? hd.ago(hd._now - hd.chainTimeMs) : ""
+
+    readonly property string nodeAge: hd.nodeUpdated > 0 && hd._now > 0
+        ? hd.ago(hd._now - hd.nodeUpdated) : ""
+    readonly property string marketAge: hd.cgUpdated > 0 && hd._now > 0
+        ? hd.ago(hd._now - hd.cgUpdated) : ""
+
+    // Two windows, with a floor so a short clock is not jumpy. The footer turns
+    // warning-coloured when either source is past this.
+    readonly property bool nodeStale: hd.nodeUpdated > 0 && hd._now > 0
+        && hd._stale(hd._now - hd.nodeUpdated, hd.refreshMinutes, 15 * 60000)
+    readonly property bool marketStale: hd.cgUpdated > 0 && hd._now > 0
+        && hd._stale(hd._now - hd.cgUpdated, hd.cgMinutes, 30 * 60000)
 
     // Stable, validated destinations for the panel's links. Empty when there is
     // no valid account, so a click can never open a half-built URL.
@@ -707,15 +765,16 @@ Item {
         return hd.nextCycleFiat > 0 ? hive + " (" + hd.money(hd.nextCycleFiat) + ")" : hive
     }
 
-    // "powerdown in 18hrs 46mins · 7 of 13 cycles left"
+    // "powerdown in 18hrs 46mins · 7/13 left · ends 3 Feb 27"
     readonly property string powerdownWhen: {
         if (!hd.poweringDown) return "none"
         if (hd.nextWithdrawalMs <= 0 || hd.msToNext <= 0)
             return hd.powerdownWeeks.toFixed(1) + " wk left"
+                + (hd.powerdownEndText !== "" ? " · ends " + hd.powerdownEndText : "")
         var cyc = hd.cyclesTotal > 0
-            ? " · " + hd.cyclesLeft + " of " + hd.cyclesTotal + " cycles left"
-            : ""
-        return "powerdown in " + hd.countdown(hd.msToNext) + cyc
+            ? " · " + hd.cyclesLeft + "/" + hd.cyclesTotal + " left" : ""
+        var end = hd.powerdownEndText !== "" ? " · ends " + hd.powerdownEndText : ""
+        return "powerdown in " + hd.countdown(hd.msToNext) + cyc + end
     }
 
     // ── Fetch: Hive JSON-RPC ───────────────────────────────────────────────
@@ -823,7 +882,9 @@ Item {
                 if (wl[x].owner === hd.accountName) { hd.rank = x + 1; break }
             }
         }
-        hd.updated = hd._stamp(Date.now())
+        var now = Date.now()
+        hd.updated = hd._stamp(now)
+        hd.nodeUpdated = now
         hd.activeRpc = proc.url
 
         // Missed blocks are known from this response; rank may still be filled
@@ -1252,6 +1313,7 @@ Item {
     onWitnessCountChanged: hd._queuePublish()
     onRankChanged: hd._queuePublish()
     onUpdatedChanged: hd._queuePublish()
+    onNodeUpdatedChanged: hd._queuePublish()
     onActiveRpcChanged: hd._queuePublish()
     onErrorTextChanged: hd._queuePublish()
     onCgRawChanged: hd._queuePublish()

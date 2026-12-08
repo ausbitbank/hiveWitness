@@ -132,9 +132,11 @@ inside the window and from `_compare()` when the binary search finds it.
 
 Alert flags are normalised by `_flag()` because a stored value can be a bool or a
 string, and `"false"` is truthy in JavaScript. Baselines advance even when an
-alert is disabled, so enabling it later cannot fire for a past change. Alerts are
-evaluated on the chain refresh interval, so a shorter `refreshMinutes` makes them
-timelier.
+alert is disabled, so enabling it later cannot fire for a past change. Rank
+alerts also honour `alertCooldown`; the last rank-notification time is in
+memory, so a restart clears the cooldown. Missed-block alerts are immediate.
+Alerts are evaluated on the chain refresh interval, so a shorter `refreshMinutes`
+makes them timelier.
 
 Baselines are persisted through `hostService.loadPluginState()` /
 `savePluginState()` under `lastMissed:<account>` and `lastRank:<account>`. The
@@ -213,8 +215,8 @@ plugin problem.
 Shown as two lines because it is the one figure that needs both halves at once:
 
 ```
-3,016 Hive ($164.13)
-powerdown in 18hrs 42mins · 7 of 13 cycles left
+3,016 HIVE ($164.13)
+powerdown in 18hrs 42mins · 7/13 left · ends 3 Feb 27
 ```
 
 - **Amount is one cycle, not the whole schedule.** Hive withdraws once a week at
@@ -225,6 +227,9 @@ powerdown in 18hrs 42mins · 7 of 13 cycles left
   end of the powerdown. A 30-second timer in `HiveLogic` keeps it live between
   polls.
 - **Cycles** are `to_withdraw / rate` total and the remainder left.
+- **End date** is `(cyclesLeft − 1) × 7 days` after the next withdrawal, formatted
+  in UTC by `_shortDate()`. It is the last scheduled drip, not a chain field, so
+  it is shown as a date estimate.
 
 ### Timezone
 
@@ -315,7 +320,9 @@ and lifts the rate limit.
   CoinGecko is down. The HIVE price row names which one is live.
 - **24h** is computed from the same series (nearest point to 24h ago), so price
   and change never come from two different providers. It is then applied to the
-  balances weighted by exposure.
+  balances weighted by exposure. The pill shows both the absolute change in the
+  display currency and the percentage; both come from the same before/after
+  value.
 - **7d** is the plain change across the window, shown as the pill beside the
   `PRICE · 7 DAYS` heading. The line is tinted by its direction.
 - **Sparkline** is 34px, normalises to its own min/max, draws three faint
@@ -332,6 +339,18 @@ The node and CoinGecko are polled on separate clocks. CoinGecko is rate limited
 keyless, so its floor is 10 minutes regardless of the node's refresh interval. A
 CoinGecko failure never blanks the witness data — it falls back and shows
 `market: <reason>` in the footer.
+
+## Freshness and staleness
+
+The footer shows relative ages (`updated 2m ago · market 4m ago`) rather than
+clock times. `nodeUpdated` and `cgUpdated` are epoch timestamps set on success,
+and the 30-second `_now` tick recomputes both.
+
+`_stale(age, minutes, floor)` flags data older than two refresh intervals, with a
+15-minute floor for the chain and a 30-minute floor for the market. The footer
+turns warning-coloured when either source is stale; `nodeStale` also drops the
+`live` prefix and appends `stale` to the status line. The daemon publishes
+`nodeUpdated` in the shared snapshot so consumers compute the same ages.
 
 ## On-chain source
 
@@ -360,9 +379,7 @@ CoinGecko failure never blanks the witness data — it falls back and shows
 - **Missed blocks** is the lifetime `total_missed`, not a recent count. It is
   labelled `Missed total` on the card and intentionally not warning-coloured:
   every long-running witness has a non-zero total. The Last block row carries
-  `Last block` row carries the actionable signal.
-  The warning threshold is two full 21-block rounds (~126s), since a sample
-  taken just before the witness's next turn can legitimately exceed one round.
+  the actionable signal.
 - **HBD savings APR** is `hbd_interest_rate / 100`; the field is basis points, so
   800 is 8.00%. It is shown only when there is HBD in savings.
 

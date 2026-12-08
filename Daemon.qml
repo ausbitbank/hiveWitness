@@ -42,6 +42,10 @@ PluginComponent {
         notificationsEnabled: true
         notifyMissed: hd._flag(daemon.pluginData.notifyMissed)
         notifyRank: hd._flag(daemon.pluginData.notifyRank)
+        alertCooldown: {
+            var n = parseInt(daemon.pluginData.alertCooldown)
+            return isNaN(n) ? 30 : Math.max(0, Math.min(180, n))
+        }
 
         hostService: daemon.pluginService
         hostPluginId: daemon.pluginId
@@ -63,7 +67,10 @@ PluginComponent {
                 fallback: hd.usingFallback,
                 busy: hd.busy,
                 error: hd.errorText,
-                updated: hd.updated
+                updated: hd.updated,
+                nodeAge: hd.nodeAge,
+                marketAge: hd.marketAge,
+                stale: hd.nodeStale || hd.marketStale
             })
         }
 

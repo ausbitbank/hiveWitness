@@ -17,12 +17,16 @@ The bar pill shows the figures at a glance; clicking it opens the full card.
   block is highlighted for elected witnesses.
 - **Stake and balances** — liquid HIVE/HBD, savings with the chain's HBD savings
   APR, staked HP and delegation.
-- **Powerdown** — the next weekly drip, a live countdown and the number of cycles
-  left, rather than an inflated whole-schedule total.
+- **Powerdown** — the next weekly drip, a live countdown, cycles left and the
+  date of the final drip, rather than an inflated whole-schedule total.
 - **Portfolio value** — priced from CoinGecko, with the node's own HBD ticker as a
   fallback, in USD, AUD, NZD, CAD, GBP or EUR.
+- **24h move** — both the absolute change in your display currency and the
+  percentage, weighted by exposure.
 - **7-day chart** — a compact interactive sparkline with hover values and a 7d
   change pill.
+- **Freshness** — the footer shows relative fetch ages and turns warning-coloured
+  when chain or market data is older than two refresh intervals.
 - **Banksia links** — the account name, rank badge and footer link open the
   account or witness page on [`banksia.io`](https://banksia.io), so the widget
   is a jumping-off point rather than a dead end. The explorer is configurable.
@@ -92,6 +96,7 @@ plugin settings. A fresh install shows **No account set** until you do.
 | Bar pill contents | Rank · votes | See below. |
 | Missed-block alerts | Off | Notify when the lifetime missed count rises. |
 | Rank-change alerts | Off | Notify when the witness rank moves. |
+| Rank alert cooldown | 30 min | Minimum gap between rank alerts; 0 disables. |
 | Display currency | USD | USD, AUD, NZD, CAD, GBP, EUR. |
 | Market refresh | 15 min | 10–180 minutes. CoinGecko's keyless endpoint is rate limited. |
 | CoinGecko API key | *(empty)* | Optional demo key; raises the CoinGecko rate limit. |
@@ -139,7 +144,8 @@ alerts need both the old and new rank, so an unresolved search cannot invent a
 move. Alerts are emitted once by the plugin daemon, regardless of how many bars
 or desktop cards are open. They are delivered with `dms notify` and never leave
 the machine. Alerts are evaluated on the chain refresh interval, so a shorter
-interval makes them timelier.
+interval makes them timelier. Rank alerts also honour a configurable cooldown;
+missed-block alerts are never held back.
 
 ## How the numbers are calculated
 
@@ -166,14 +172,20 @@ interval makes them timelier.
   received_vesting_shares`.
 - **Powerdown** shows one cycle: Hive withdraws once a week at exactly
   `vesting_withdraw_rate`, so that rate is what lands next. The countdown targets
-  `next_vesting_withdrawal`; the remaining schedule is shown as cycles left.
+  `next_vesting_withdrawal`; the remaining schedule is shown as cycles left and
+  the final drip date, `(cycles left − 1) × 7 days` after the next one (UTC).
 - **Portfolio value** is the HIVE side (liquid, savings, rewards, vesting balance
   and Hive Power) priced at the market rate, plus the HBD side at the dollar peg.
 - **24h movement** is the 24-hour *price* move applied to your current balances,
-  weighted by exposure. It is not a portfolio delta: it cannot see deposits,
+  weighted by exposure. The pill shows both the absolute display-currency change
+  and the percentage. It is not a portfolio delta: it cannot see deposits,
   withdrawals or the powerdown drip, since Hive cannot report a historical
   balance at a past block.
 - **7d movement** is the plain price change across the sparkline window.
+- **Freshness** is the age since the last successful fetch. Chain data is stale
+  after two refresh intervals (minimum 15 minutes) and market data after two
+  market intervals (minimum 30 minutes); the footer turns warning-coloured and
+  the status drops the `live` prefix.
 - Timestamps returned without a zone suffix are treated as UTC.
 
 ## Data sources and privacy

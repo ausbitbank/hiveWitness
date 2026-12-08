@@ -108,7 +108,9 @@ Item {
         if (logic === null || !logic.valueValid || Math.abs(logic.valueMove24h) < 0.005)
             return ""
         var n = logic.valueMove24h
-        return (n > 0 ? "▲ " : "▼ ") + Math.abs(n).toFixed(2) + "%"
+        var abs = Math.abs(logic.valueMove24hAbs)
+        var amount = abs >= 0.005 ? logic.money(abs) + " · " : ""
+        return (n > 0 ? "▲ " : "▼ ") + amount + Math.abs(n).toFixed(2) + "%"
     }
 
     readonly property color valueMoveColor:
@@ -153,11 +155,14 @@ Item {
     readonly property bool isLive:
         logic !== null && logic.hasAccount
         && logic.errorText === "" && logic.cgError === ""
+        && !logic.nodeStale
 
     readonly property color liveColor:
         logic === null ? Theme.surfaceVariantText
-        : (logic.errorText !== "" || logic.cgError !== "" ? Theme.warning
-        : (logic.hasAccount ? Theme.success : Theme.surfaceVariantText))
+        : (logic.errorText !== "" || logic.cgError !== ""
+           || logic.nodeStale || logic.marketStale
+           ? Theme.warning
+           : (logic.hasAccount ? Theme.success : Theme.surfaceVariantText))
 
     readonly property string statusText: {
         if (logic === null) return ""
@@ -165,15 +170,22 @@ Item {
         if (logic.cgError !== "") return "market: " + logic.cgError
         var age = logic.chainAge !== "" ? logic.chainAge : "—"
         return (panel.isLive ? "live · " : "") + "chain " + age
+            + (logic.nodeStale ? " · stale" : "")
             + (logic.usingFallback ? " · fallback" : "")
     }
 
     readonly property string footerMeta: {
         if (logic === null) return ""
-        var s = logic.updated ? "updated " + logic.updated : "not fetched yet"
-        if (logic.cgUpdated > 0) s += "   ·   market " + logic._stamp(logic.cgUpdated)
+        var s = logic.nodeUpdated > 0 && logic.nodeAge !== ""
+            ? "updated " + logic.nodeAge : "not fetched yet"
+        if (logic.cgUpdated > 0 && logic.marketAge !== "")
+            s += "   ·   market " + logic.marketAge
         return s
     }
+
+    readonly property color footerMetaColor:
+        logic !== null && (logic.nodeStale || logic.marketStale)
+            ? Theme.warning : panel.faintText
 
     // ── Small shared components ──────────────────────────────────────────────
     component StatRow: Row {
@@ -845,7 +857,7 @@ Item {
                                    ? banksiaLink.width + Theme.spacingS : 0))
                 text: panel.footerMeta
                 font.pixelSize: panel.microSize
-                color: panel.faintText
+                color: panel.footerMetaColor
                 wrapMode: Text.NoWrap
                 elide: Text.ElideRight
             }

@@ -37,6 +37,8 @@ const HEADERS = [
   'function pct(',
   'function countdown(',
   'function ago(',
+  'function _shortDate(',
+  'function _stale(',
   'function _series(',
   'function _explorerBase(',
   'function _profileUrl(',
@@ -131,6 +133,23 @@ eq(hd.ago(120000), '2m ago', 'minutes');
 eq(hd.ago(2 * 3600000), '2h ago', 'hours');
 eq(hd.ago(2 * 86400000), '2d ago', 'days');
 eq(hd.ago(NaN), '', 'non-finite age is blank');
+
+// ── _shortDate ──────────────────────────────────────────────────────────────
+eq(hd._shortDate(Date.UTC(2027, 1, 3)), '3 Feb 27', 'a UTC date is short');
+eq(hd._shortDate(0), '', 'a zero timestamp has no date');
+eq(hd._shortDate(NaN), '', 'a non-finite timestamp has no date');
+
+// ── _stale ──────────────────────────────────────────────────────────────────
+eq(hd._stale(31 * 60000, 15, 30 * 60000), true,
+   'past two 15-minute windows is stale');
+eq(hd._stale(29 * 60000, 15, 30 * 60000), false,
+   'inside the 30-minute floor is fresh');
+eq(hd._stale(5 * 3600000, 180, 15 * 60000), false,
+   'inside two long windows is fresh');
+eq(hd._stale(7 * 3600000, 180, 15 * 60000), true,
+   'past two long windows is stale');
+eq(hd._stale(-1, 15, 30 * 60000), false, 'a negative age is fresh');
+eq(hd._stale(NaN, 15, 30 * 60000), false, 'a non-finite age is fresh');
 
 // ── _series ─────────────────────────────────────────────────────────────────
 eq(JSON.stringify(hd._series([], 5)), '[]', 'empty series stays empty');
@@ -253,6 +272,25 @@ hd.lastNotify = null;
 hd._trackRank();
 eq(hd.lastNotify, null, 'an unresolved rank does not alert');
 eq(hd._prevRank, 11, 'an unresolved rank leaves the baseline alone');
+
+// A rank alert inside the configured cooldown is suppressed, but the baseline
+// still advances so the next move after the cooldown can alert.
+hd.notifyRank = true;
+hd.alertCooldown = 30;
+hd.rank = 11;
+hd._prevRank = 12;
+hd._lastRankNotify = Date.now();
+hd.lastNotify = null;
+hd._trackRank();
+eq(hd.lastNotify, null, 'a rank alert inside the cooldown is suppressed');
+eq(hd._prevRank, 11, 'the baseline advances during the cooldown');
+
+hd.rank = 10;
+hd._prevRank = 11;
+hd._lastRankNotify = Date.now() - 31 * 60000;
+hd.lastNotify = null;
+hd._trackRank();
+ok(hd.lastNotify !== null, 'the next rank alert fires after the cooldown');
 
 hd._prevMissed = 7;
 hd._prevRank = 9;

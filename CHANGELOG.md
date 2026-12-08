@@ -4,6 +4,22 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.8.0] - 2026-12-08
+
+### Added
+
+- Powerdown end date alongside the cycle count.
+- Absolute display-currency change beside the 24h percentage.
+- Stale-data detection: the footer shows relative fetch ages and turns
+  warning-coloured after two refresh windows, and the status drops `live`.
+- Configurable cooldown between rank-change alerts; missed-block alerts are not
+  held back.
+
+### Changed
+
+- The footer uses relative ages instead of clock times.
+- The screenshot was regenerated for the new pill and powerdown line.
+
 ## [2.7.0] - 2026-12-08
 
 ### Added

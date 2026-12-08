@@ -2,7 +2,7 @@
     "id": "hiveWitness",
     "name": "HIVE Witness",
     "description": "HIVE witness rank, votes, HP stake, powerdown countdown and missed blocks on the DankBar and the desktop, priced off-chain with a 7-day sparkline",
-    "version": "2.7.0",
+    "version": "2.8.0",
     "license": "MIT",
     "author": "ausbitbank",
     "repo": "https://github.com/ausbitbank/hiveWitness",

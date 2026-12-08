@@ -143,6 +143,18 @@ PluginSettings {
         defaultValue: false
     }
 
+    SliderSetting {
+        settingKey: "alertCooldown"
+        label: "Rank alert cooldown"
+        description: "Minimum minutes between rank-change notifications. Missed-block alerts are never held back. Zero disables the cooldown."
+        defaultValue: 30
+        minimum: 0
+        maximum: 180
+        unit: "min"
+        leftIcon: "notifications_paused"
+        rightIcon: "hourglass_bottom"
+    }
+
     StyledText {
         text: "Alerts are sent through dms notify and are off by default. The plugin daemon polls once and shares one snapshot with every bar and desktop card, so a second surface cannot duplicate a request or an alert. Rank changes are only reported when both the previous and current rank are known, so a failed or still-searching lookup cannot invent a move."
         font.pixelSize: Theme.fontSizeSmall
@@ -246,7 +258,7 @@ PluginSettings {
     }
 
     StyledText {
-        text: "Powerdown shows one cycle, not the whole schedule. Hive withdraws once a week at exactly vesting_withdraw_rate, so that rate — converted to HP and priced — is the amount that lands next, and the countdown is time to next_vesting_withdrawal. The remaining schedule is shown alongside as cycles left of cycles total. Chain timestamps arrive without a zone suffix and are read as UTC."
+        text: "Powerdown shows one cycle, not the whole schedule. Hive withdraws once a week at exactly vesting_withdraw_rate, so that rate — converted to HP and priced — is the amount that lands next, and the countdown is time to next_vesting_withdrawal. The remaining schedule is shown as cycles left and an end date: the last drip is (cycles left − 1) weekly intervals after the next one, in UTC. Chain timestamps arrive without a zone suffix and are read as UTC."
         font.pixelSize: Theme.fontSizeSmall
         color: Theme.surfaceVariantText
         width: parent.width
@@ -270,7 +282,7 @@ PluginSettings {
     }
 
     StyledText {
-        text: "The 24h figure is the 24h price move applied to your current balances, weighted by exposure — the HBD side does not move. It is a price move, not a portfolio delta: it cannot see deposits, withdrawals or the powerdown drip, since Hive cannot report an account's balance as of a past block. The 7d figure under the sparkline is the plain price change across the window."
+        text: "The 24h figure shows both the absolute change in the display currency and the percentage. It is the 24h price move applied to your current balances, weighted by exposure — the HBD side does not move. It is a price move, not a portfolio delta: it cannot see deposits, withdrawals or the powerdown drip, since Hive cannot report an account's balance as of a past block. The 7d figure under the sparkline is the plain price change across the window. The footer shows fetch ages; chain data is stale after two refresh intervals (minimum 15 minutes) and market data after two market intervals (minimum 30 minutes), highlighted in the warning colour."
         font.pixelSize: Theme.fontSizeSmall
         color: Theme.surfaceVariantText
         width: parent.width
